@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Deliberately dependency-free: it speaks sys-botbase over a raw socket and
+       reads PokeDataOffsets*.cs as text, so it never links SysBot and never
+       costs a merge conflict against upstream CrabBot. -->
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <RootNamespace>SwitchOffsetScanner</RootNamespace>
+  </PropertyGroup>
+
+</Project>
