@@ -13,6 +13,12 @@ internal static class Program
             return;
         }
 
+        if (args.Length >= 1 && args[0] == "--selftest")
+        {
+            Environment.ExitCode = SelfTest.Run();
+            return;
+        }
+
         ApplicationConfiguration.Initialize();
         Application.Run(new MainForm());
     }

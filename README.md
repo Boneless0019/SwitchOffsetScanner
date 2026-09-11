@@ -71,26 +71,72 @@ link trade on code **1111 1111** — a de-facto open code, so a stranger connect
 seconds — tick *"A trade partner is connected right now"*, and re-run. Back out with B
 before confirming, or put in something you don't mind losing.
 
-## Headless parse check
+## Base Sweep
+
+For the chains Health Check marked broken. **This is the tool's best idea.**
+
+A patch moves the static base while the trail — struct field offsets — stays put. So the
+unknown is *one number*. Rather than searching memory for pointers, Base Sweep keeps the
+old trail and simply tries candidate bases: resolve `[candidate, ...oldTrail]`, then judge
+what it lands on with the same test Health Check uses. The first one that reads back a
+sane trainer name, or a valid `0x10`/`0x11`/`0x14`, is your answer.
+
+That's one round trip per candidate instead of a RAM-dump pointer search. At the default
+±128 KB with an 8-byte step it's about 32,000 probes — minutes, not days. A general
+pointer search is deliberately **not** included; it wants full RAM dumps and
+PointerSearcher-SSD, and it solves a problem you don't actually have.
+
+Then **Apply delta to all broken chains**. The bases sit close together and patches usually
+displace them as a group, so the delta that fixed one commonly fixes the rest in a single
+pass. When it does, the whole file falls out of one sweep.
+
+## Recover
+
+For when the trail itself changed, or you're chasing an offset nobody has written down —
+like a distinct "surprise trade is searching" state byte.
+
+- **Snapshot** captures the watched region with a label.
+- **Record** captures every N seconds until you stop. Use this for trades: you can't click
+  at the instant a surprise trade matches, so record through the whole thing and pick the
+  frames afterwards.
+- **Find by state sequence** keeps only addresses that read each expected value across the
+  frames you select, in order. `0x11, 0x10, 0x14` across overworld/portal/box is the
+  portal-status fingerprint.
+- **Find by content** searches for something you already know — your trainer name as
+  UTF-16, or the bytes of a Pokémon you injected. Usually easier than state juggling.
+
+Frames are stored as deltas against the first capture, so recording for minutes costs
+kilobytes rather than gigabytes.
+
+### Finding the surprise-trade state byte
+
+`PokeTradeBotSV.cs` currently *assumes* the portal byte stays `0x10` while a surprise trade
+searches, and says so in a comment. Record through a real one — overworld, portal, surprise
+selected, searching, matched — and you learn the truth. Surprise Trade needs no partner, so
+this needs nobody but you. It is irreversible, though: put in something you'd throw away.
+
+For the link-trade partner offsets, open a trade on code **1111 1111**, tick the partner box
+on Health Check, and re-run. Back out with B before confirming.
+
+## Command line
 
 ```
-SwitchOffsetScanner.exe --parse path\to\PokeDataOffsetsSV.cs
+SwitchOffsetScanner.exe --parse path\to\PokeDataOffsetsSV.cs   # chains grouped by base
+SwitchOffsetScanner.exe --selftest                             # pure-logic checks
 ```
-
-Prints the chains grouped by static base. Needs no console attached — useful for checking
-the tool still understands a file after upstream changes it.
 
 ## Status
 
-The parser is verified against the real SV, SWSH, PLZA and LA files. **Everything that
-talks to a Switch is unverified** — there's no console on the machine this was written on.
-The wire format was taken from `SysBot.Base` (`SwitchCommand.cs`, `SwitchSocketAsync.cs`)
-rather than guessed: ASCII commands with `\r\n`, replies as hex plus a terminator, pointer
-jumps in decimal, `pointerAll` returning eight big-endian bytes.
+**Verified:** the parser against the real SV, SWSH, PLZA and LA files, and 11 self-tests
+covering frame diffing, state-sequence intersection (including rejecting a two-of-three
+decoy), content search and offset parsing.
 
-## Not built yet
+**Unverified:** everything that talks to a Switch. There was no console on the machine this
+was written on. The wire format was taken from `SysBot.Base` (`SwitchCommand.cs`,
+`SwitchSocketAsync.cs`) rather than guessed — ASCII commands with `\r\n`, replies as hex
+plus a terminator, pointer jumps in decimal, `pointerAll` returning eight big-endian bytes —
+but reading it right is not the same as it working.
 
-- **Recover** — content match and state diff to find a moved base, plus "apply this delta
-  to the others".
-- **Chains** — pointer search. The weakest idea; a real one wants full RAM dumps and
-  PointerSearcher-SSD.
+First run should be **Health Check while your offsets still work**. If it doesn't go green
+across the board, the bug is in this tool, and that's much better to learn today than
+during an outage.

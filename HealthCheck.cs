@@ -79,6 +79,12 @@ public static class HealthCheck
     }
 
     /// <summary>
+    /// Exposed so Base Sweep can score a candidate base with the same bar the
+    /// health check uses — a sweep is only as good as its "is this right?" test.
+    /// </summary>
+    public static (Health Health, string Detail) JudgeSample(string name, byte[] data) => Judge(name, data);
+
+    /// <summary>
     /// Decides whether the bytes look like what the name promises. These are the
     /// same facts the bot already relies on — e.g. PokeRoutineExecutor9SV treats
     /// 0x11 as overworld, 0x10 as portal and 0x14 as box.
