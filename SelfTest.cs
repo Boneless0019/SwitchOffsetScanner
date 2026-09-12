@@ -17,9 +17,68 @@ public static class SelfTest
         failures += ContentSearchFindsATrainerName();
         failures += BaselineIsNotTreatedAsChanged();
         failures += ParserReadsAChainAndRejectsAProgramId();
+        failures += EntropyAloneCannotConfirmASweepCandidate();
+        failures += RecognisedFactsStillConfirmASweepCandidate();
 
         Console.WriteLine(failures == 0 ? "\nAll self-tests passed." : $"\n{failures} self-test(s) FAILED.");
         return failures;
+    }
+
+    /// <summary>
+    /// The wrong-base regression. Random bytes clear the entropy bar the health
+    /// check uses for slot data, so before the strength gate a sweep would accept
+    /// any mapped heap address as a confident hit and offer it up as the new
+    /// static base. The health check itself must keep reporting Good — it is
+    /// judging an offset that is already trusted — while the sweep must not.
+    /// </summary>
+    private static int EntropyAloneCannotConfirmASweepCandidate()
+    {
+        // ~48 distinct values in 64 bytes: comfortably over the "> 16" bar, and
+        // representative of any live heap page rather than real slot data.
+        var noise = new byte[0x40];
+        new Random(7).NextBytes(noise);
+
+        var (sweepHealth, sweepDetail) = HealthCheck.JudgeSample("BoxStartPokemon", noise);
+
+        var failuresHere = 0;
+        failuresHere += Check(
+            "entropy alone cannot confirm a sweep candidate",
+            sweepHealth != Health.Good,
+            $"got {sweepHealth}");
+        failuresHere += Check(
+            "the downgrade says why",
+            sweepDetail.Contains("not confirmation", StringComparison.Ordinal),
+            sweepDetail);
+        return failuresHere;
+    }
+
+    /// <summary>
+    /// The other half: the gate must not have made the sweep useless. A rule that
+    /// recognised the offset by name and checked a fact specific to it — here the
+    /// portal state byte — still confirms, and a wrong byte still doesn't.
+    /// </summary>
+    private static int RecognisedFactsStillConfirmASweepCandidate()
+    {
+        var portal = new byte[0x40];
+        new Random(11).NextBytes(portal);
+        portal[0] = 0x11; // overworld
+
+        var wrong = (byte[])portal.Clone();
+        wrong[0] = 0x99;
+
+        var (goodHealth, _) = HealthCheck.JudgeSample("PortalBoxStatus", portal);
+        var (badHealth, _) = HealthCheck.JudgeSample("PortalBoxStatus", wrong);
+
+        var failuresHere = 0;
+        failuresHere += Check(
+            "a known state byte still confirms a candidate",
+            goodHealth == Health.Good,
+            $"got {goodHealth}");
+        failuresHere += Check(
+            "an unknown state byte still does not",
+            badHealth == Health.Suspect,
+            $"got {badHealth}");
+        return failuresHere;
     }
 
     private static int Check(string name, bool ok, string detail = "")

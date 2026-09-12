@@ -59,9 +59,14 @@ public static class BaseSweep
             {
                 resolved = await client.PointerAllAsync(jumps, token).ConfigureAwait(false);
             }
-            catch
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                continue; // an unmapped candidate is the common case, not an error
+                // An unmapped candidate is the normal case here and must stay
+                // quiet. A dead or desynchronised connection is not: swallowing
+                // that turns "the console went away" into "no candidate found",
+                // and the user goes off rewriting an offsets file that was right.
+                ThrowIfConnectionIsGone(client, done, ex);
+                continue;
             }
 
             if (resolved == 0)
@@ -72,8 +77,9 @@ public static class BaseSweep
             {
                 sample = await client.PeekAbsoluteAsync(resolved, 0x40, token).ConfigureAwait(false);
             }
-            catch
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
+                ThrowIfConnectionIsGone(client, done, ex);
                 continue;
             }
 
@@ -84,6 +90,21 @@ public static class BaseSweep
 
         progress?.Report((candidates, candidates, hits.Count));
         return hits;
+    }
+
+    /// <summary>
+    /// A sweep runs tens of thousands of round trips, so it cannot report every
+    /// failed candidate — but it must not report a broken link as a clean miss.
+    /// SysBotClient latches itself as unusable the moment a reply is abandoned or
+    /// mis-framed, so Connected is the honest signal for "stop, this run is void".
+    /// </summary>
+    private static void ThrowIfConnectionIsGone(SysBotClient client, int done, Exception cause)
+    {
+        if (client.Connected)
+            return;
+        throw new IOException(
+            $"The connection failed {done:N0} candidate(s) into the sweep, so these results are not trustworthy. Reconnect and run it again.",
+            cause);
     }
 
     /// <summary>
@@ -122,8 +143,11 @@ public static class BaseSweep
                 var (health, detail) = HealthCheck.JudgeSample(entry.Name, sample);
                 results.Add((entry, new SweepHit(jumps[0], delta, resolved, health, detail)));
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
+                // Same reasoning as the sweep: one entry failing is information,
+                // the connection dying makes every remaining verdict meaningless.
+                ThrowIfConnectionIsGone(client, results.Count, ex);
                 results.Add((entry, new SweepHit(jumps[0], delta, 0, Health.Broken, ex.Message)));
             }
         }

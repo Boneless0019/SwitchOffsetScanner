@@ -74,76 +74,119 @@ public static class HealthCheck
         if (IsPartnerOnly(entry.Name) && !partnerConnected)
             return new HealthResult(entry, Health.NeedsPartner, resolved, "open a trade to judge this one", sample);
 
-        var (health, detail) = Judge(entry.Name, sample);
+        // The health check keeps the generic verdict as-is: here the offset is
+        // already trusted, and "looks like populated slot data" is a useful
+        // answer. Only Base Sweep, which is choosing between addresses, needs
+        // the stricter bar — see JudgeSample.
+        var (health, detail, _) = Judge(entry.Name, sample);
         return new HealthResult(entry, health, resolved, detail, sample);
     }
 
     /// <summary>
-    /// Exposed so Base Sweep can score a candidate base with the same bar the
-    /// health check uses — a sweep is only as good as its "is this right?" test.
+    /// How much weight a verdict can carry when it is used to ACCEPT an unknown
+    /// address, as opposed to reporting on one that is already trusted.
     /// </summary>
-    public static (Health Health, string Detail) JudgeSample(string name, byte[] data) => Judge(name, data);
+    private enum Strength
+    {
+        /// <summary>
+        /// The test checked a fact specific to this offset — a known state byte,
+        /// a 0/1 flag, a box index in range, a readable trainer name. Hitting one
+        /// of those at a random address is unlikely, so it can confirm a base.
+        /// </summary>
+        Confirming,
+
+        /// <summary>
+        /// The test only established that the bytes look busy. Uniform random
+        /// data passes it, so it can describe health but must never confirm.
+        /// </summary>
+        Weak,
+    }
+
+    /// <summary>
+    /// Scores a candidate base for Base Sweep. This is NOT the same bar the
+    /// health check uses, and the difference is the point.
+    ///
+    /// The health check asks "does the offset I already trust still look right?",
+    /// where a generic entropy test is a reasonable answer. A sweep asks "is this
+    /// one of 32,769 addresses the right one?", where that same test passes on
+    /// essentially any mapped heap and would hand back a confident green hit for
+    /// an unrelated address — which then gets pasted into a real offsets file.
+    ///
+    /// So a verdict that did not recognise the offset by name cannot confirm a
+    /// base here; it is downgraded to Suspect and reported as a lead.
+    /// </summary>
+    public static (Health Health, string Detail) JudgeSample(string name, byte[] data)
+    {
+        var (health, detail, strength) = Judge(name, data);
+        if (health == Health.Good && strength == Strength.Weak)
+            return (Health.Suspect, $"{detail} — generic match, not confirmation");
+        return (health, detail);
+    }
 
     /// <summary>
     /// Decides whether the bytes look like what the name promises. These are the
     /// same facts the bot already relies on — e.g. PokeRoutineExecutor9SV treats
     /// 0x11 as overworld, 0x10 as portal and 0x14 as box.
     /// </summary>
-    private static (Health, string) Judge(string name, byte[] data)
+    private static (Health, string, Strength) Judge(string name, byte[] data)
     {
         if (data.Length == 0)
-            return (Health.Broken, "no data");
+            return (Health.Broken, "no data", Strength.Confirming);
 
         if (data.All(b => b == 0x00))
-            return (Health.Suspect, "all zero");
+            return (Health.Suspect, "all zero", Strength.Confirming);
         if (data.All(b => b == 0xFF))
-            return (Health.Suspect, "all 0xFF — likely unmapped");
+            return (Health.Suspect, "all 0xFF — likely unmapped", Strength.Confirming);
 
         if (name.Contains("Overworld", StringComparison.OrdinalIgnoreCase)
             || name.Contains("PortalBoxStatus", StringComparison.OrdinalIgnoreCase))
         {
             byte v = data[0];
             return v is 0x10 or 0x11 or 0x14
-                ? (Health.Good, $"0x{v:X2} ({Describe(v)})")
-                : (Health.Suspect, $"0x{v:X2} — not a known state byte");
+                ? (Health.Good, $"0x{v:X2} ({Describe(v)})", Strength.Confirming)
+                : (Health.Suspect, $"0x{v:X2} — not a known state byte", Strength.Confirming);
         }
 
         if (name.Contains("IsConnected", StringComparison.OrdinalIgnoreCase))
         {
             byte v = data[0];
             return v is 0 or 1
-                ? (Health.Good, v == 1 ? "online" : "offline")
-                : (Health.Suspect, $"0x{v:X2} — expected 0 or 1");
+                ? (Health.Good, v == 1 ? "online" : "offline", Strength.Confirming)
+                : (Health.Suspect, $"0x{v:X2} — expected 0 or 1", Strength.Confirming);
         }
 
         if (name.Contains("CurrentBox", StringComparison.OrdinalIgnoreCase))
         {
             byte v = data[0];
             return v < 32
-                ? (Health.Good, $"box {v + 1}")
-                : (Health.Suspect, $"{v} — outside 0..31");
+                ? (Health.Good, $"box {v + 1}", Strength.Confirming)
+                : (Health.Suspect, $"{v} — outside 0..31", Strength.Confirming);
         }
 
         if (name.Contains("MyStatus", StringComparison.OrdinalIgnoreCase))
         {
             var trainer = ReadUtf16(data, 0, 12);
             return !string.IsNullOrWhiteSpace(trainer)
-                ? (Health.Good, $"trainer \"{trainer}\"")
-                : (Health.Suspect, "no readable trainer name at the start of the block");
+                ? (Health.Good, $"trainer \"{trainer}\"", Strength.Confirming)
+                : (Health.Suspect, "no readable trainer name at the start of the block", Strength.Confirming);
         }
 
         if (name.Contains("BoxStart", StringComparison.OrdinalIgnoreCase)
             || name.Contains("Pokemon", StringComparison.OrdinalIgnoreCase))
         {
             // Encrypted PK data is high-entropy; an empty slot is zeroed. We can't
-            // decrypt here without PKHeX, so entropy is the honest bar.
+            // decrypt here without PKHeX, so entropy is the honest bar — but it is
+            // a weak one. Uniform random bytes give ~48 distinct values in 64, so
+            // this passes on almost any mapped memory. Good enough to report on an
+            // offset we already trust, useless for picking one out of thousands,
+            // hence Weak. See JudgeSample.
             var distinct = data.Distinct().Count();
             return distinct > 16
-                ? (Health.Good, $"{distinct} distinct bytes — looks like populated slot data")
-                : (Health.Suspect, $"only {distinct} distinct bytes — slot may be empty");
+                ? (Health.Good, $"{distinct} distinct bytes — looks like populated slot data", Strength.Weak)
+                : (Health.Suspect, $"only {distinct} distinct bytes — slot may be empty", Strength.Confirming);
         }
 
-        return (Health.Suspect, $"resolved, not judged automatically ({Preview(data)})");
+        return (Health.Suspect, $"resolved, not judged automatically ({Preview(data)})", Strength.Confirming);
     }
 
     private static string Describe(byte v) => v switch
