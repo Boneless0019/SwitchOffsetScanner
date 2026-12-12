@@ -23,7 +23,14 @@ public sealed class FakeSysBotBase : IDisposable
 
     public ulong MainBase { get; init; } = 0x8000_0000;
     public ulong HeapBase { get; init; } = 0x2_0000_0000;
-    public string TitleId { get; init; } = "0100A3D008C5C000";
+    public string TitleId { get; set; } = "0100A3D008C5C000";
+    public string GameVersion { get; set; } = "4.0.0";
+    public string BuildId { get; set; } = "0123456789ABCDEF";
+    public ulong TitleVersion { get; set; } = 0x0004_0000;
+    public string BotbaseVersion { get; set; } = "2.5";
+
+    /// <summary>When true, getVersion is ignored, like a server that isn't sys-botbase (or a very old one).</summary>
+    public bool SilentOnGetVersion { get; set; }
 
     /// <summary>When false, base and title queries answer a bare terminator, as with no game running.</summary>
     public bool GameRunning { get; set; } = true;
@@ -110,6 +117,11 @@ public sealed class FakeSysBotBase : IDisposable
             case "getMainNsoBase": return GameRunning ? $"{MainBase:X16}\n" : "\n";
             case "getHeapBase": return GameRunning ? $"{HeapBase:X16}\n" : "\n";
             case "getTitleID": return GameRunning ? $"{TitleId}\n" : "\n";
+            case "getTitleVersion": return GameRunning ? $"{TitleVersion:X16}\n" : "\n";
+            case "getBuildID": return GameRunning ? $"{BuildId.ToLowerInvariant()}\n" : "\n";
+            case "getVersion": return SilentOnGetVersion ? "" : $"{BotbaseVersion}\n";
+            case "game" when a.Length == 2 && a[1] == "version":
+                return GameRunning ? $"{GameVersion}\n" : "nsGetApplicationControlData() failed: 0x7f\n";
             case "peek": return PeekInfinite(HeapBase + Num(a[1]), (int)Num(a[2]));
             case "peekMain": return PeekInfinite(MainBase + Num(a[1]), (int)Num(a[2]));
             case "peekAbsolute": return PeekInfinite(Num(a[1]), (int)Num(a[2]));

@@ -40,9 +40,21 @@ public sealed class SysBotClient : IDisposable
     // and a desynchronised socket must not look usable.
     public bool Connected => _tcp.Connected && !_faulted;
 
+    /// <summary>How long a connect may take before a wrong address is reported, rather than waiting ~20 s for Windows to give up.</summary>
+    public const int ConnectTimeoutMs = 5_000;
+
     public async Task ConnectAsync(string ip, int port, CancellationToken token)
     {
-        await _tcp.ConnectAsync(ip, port, token).ConfigureAwait(false);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(ConnectTimeoutMs);
+        try
+        {
+            await _tcp.ConnectAsync(ip, port, timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            throw new TimeoutException($"Nothing answered at {ip}:{port} within {ConnectTimeoutMs / 1000} seconds.");
+        }
         _stream = _tcp.GetStream();
         // sys-botbase drops idle sockets; the bot sets these too. Note that the
         // two timeouts below apply to synchronous I/O only and do NOT bound the
@@ -73,7 +85,7 @@ public sealed class SysBotClient : IDisposable
     /// fixed count turned every unreadable address into a 10 s timeout that then
     /// condemned the whole connection.
     /// </summary>
-    private async Task<string> ExchangeAsync(string command, int maxPayloadChars, CancellationToken token)
+    private async Task<string> ExchangeAsync(string command, int maxPayloadChars, CancellationToken token, int timeoutMs = ReadTimeoutMs)
     {
         if (_stream is null)
             throw new InvalidOperationException("Not connected.");
@@ -87,7 +99,7 @@ public sealed class SysBotClient : IDisposable
         var terminatorAt = -1;
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(ReadTimeoutMs);
+        timeout.CancelAfter(timeoutMs);
 
         try
         {
@@ -127,7 +139,7 @@ public sealed class SysBotClient : IDisposable
         {
             _faulted = true;
             throw new TimeoutException(
-                $"sys-botbase did not answer '{command}' within {ReadTimeoutMs} ms.");
+                $"sys-botbase did not answer '{command}' within {timeoutMs} ms.");
         }
         catch
         {
@@ -196,6 +208,48 @@ public sealed class SysBotClient : IDisposable
         if (id.Length == 0)
             throw new UnreadableMemoryException("getTitleID", 8, []);
         return id.Trim();
+    }
+
+    /// <summary>
+    /// sys-botbase's own version, e.g. "2.5". SysBot.NET refuses to run on
+    /// anything older than 2.5. An old or foreign server that doesn't know the
+    /// command never answers, so this waits only <paramref name="timeoutMs"/>,
+    /// and a timeout leaves the connection unusable (as every timeout does).
+    /// </summary>
+    public async Task<string> GetBotbaseVersionAsync(CancellationToken token, int timeoutMs = 3_000)
+        => (await ExchangeAsync("getVersion", 32, token, timeoutMs).ConfigureAwait(false)).Trim();
+
+    /// <summary>
+    /// The running game's own version as players see it, e.g. "4.0.0" - the same
+    /// "game version" command SysBot compares with SVGameVersion before it starts.
+    /// Returns null when no game is running or the Switch can't say.
+    /// </summary>
+    public async Task<string?> GetGameDisplayVersionAsync(CancellationToken token)
+    {
+        // Answers the version string, or a "nsGetApplicationControlData() failed"
+        // line when no game is running. Either way it is one line of text.
+        var reply = (await ExchangeAsync("game version", 0x100, token).ConfigureAwait(false)).Trim();
+        return reply.Length == 0 || reply.Contains("failed", StringComparison.OrdinalIgnoreCase) ? null : reply;
+    }
+
+    /// <summary>
+    /// The running game's build id (16 hex digits). It changes whenever the game's
+    /// code changes, so it spots an update even when the version text does not.
+    /// Null when no game is running.
+    /// </summary>
+    public async Task<string?> GetBuildIdAsync(CancellationToken token)
+    {
+        var reply = (await ExchangeAsync("getBuildID", 16, token).ConfigureAwait(false)).Trim();
+        return reply.Length == 0 ? null : reply.ToUpperInvariant();
+    }
+
+    /// <summary>The running game's title version number (Nintendo's internal counter). Null when no game is running.</summary>
+    public async Task<ulong?> GetTitleVersionAsync(CancellationToken token)
+    {
+        var reply = (await ExchangeAsync("getTitleVersion", 16, token).ConfigureAwait(false)).Trim();
+        return reply.Length > 0 && ulong.TryParse(reply, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out var v)
+            ? v
+            : null;
     }
 
     public Task<byte[]> PeekAbsoluteAsync(ulong address, int count, CancellationToken token)
