@@ -141,10 +141,7 @@ public static class BotCheck
     /// </summary>
     public static SwitchReport Diagnose(IReadOnlyList<HealthResult> results, GameInfo game, OffsetSet offsets)
     {
-        var provenBases = results
-            .Where(r => r.Health == Health.Good && r.Entry.StaticBase is not null)
-            .Select(r => r.Entry.StaticBase!.Value)
-            .ToHashSet();
+        var provenBases = HealthCheck.ProvenBases(results);
 
         var items = new List<ItemStatus>();
         foreach (var r in results)
@@ -156,13 +153,10 @@ public static class BotCheck
                 // so even "doesn't resolve" says nothing about them right now.
                 _ when HealthCheck.IsPartnerOnly(r.Entry.Name) => ItemState.TradeOnly,
                 Health.NeedsPartner => ItemState.TradeOnly,
-                Health.Good => ItemState.Working,
-                Health.Broken => ItemState.Moved,
-                // Suspect: wrong-looking data on a recognised offset is a move
-                // unless a sibling on the same base proves the base is right.
-                _ when !HealthCheck.CanJudge(r.Entry.Name) => ItemState.Working,
-                _ when r.Entry.StaticBase is { } b && provenBases.Contains(b) => ItemState.Working,
-                _ => ItemState.Moved,
+                // Wrong-looking data on a recognised offset is a move unless a
+                // sibling on the same base proves the base is right.
+                _ when HealthCheck.LooksMoved(r, provenBases) => ItemState.Moved,
+                _ => ItemState.Working,
             };
             items.Add(new ItemStatus(r.Entry, says, state, r));
         }

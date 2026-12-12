@@ -143,12 +143,63 @@ public static class HealthCheck
     /// So a verdict that did not recognise the offset by name cannot confirm a
     /// base here; it is downgraded to Suspect and reported as a lead.
     /// </summary>
-    public static (Health Health, string Detail) JudgeSample(string name, byte[] data)
+    public static (Health Health, string Detail) JudgeSample(string name, byte[] data, string? trainer = null)
     {
         var (health, detail, strength) = Judge(name, data);
-        if (health == Health.Good && strength == Strength.Weak)
+        if (health != Health.Good)
+            return (health, detail);
+
+        // Stand in the overworld while sweeping: SysBot only treats 0x11 as
+        // "walking around", and 0x10/0x14 on their own are too easy to hit.
+        if (name.Contains("Overworld", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("PortalBoxStatus", StringComparison.OrdinalIgnoreCase))
+            return data[0] == 0x11
+                ? (health, detail)
+                : (Health.Suspect, $"{detail} — a sweep only accepts 0x11, so stand in the overworld while sweeping");
+
+        // A name the user knows is a real check; a plausible-looking one is not.
+        if (name.Contains("MyStatus", StringComparison.OrdinalIgnoreCase) && trainer is not null)
+            return TrainerName(data) == trainer
+                ? (health, $"{detail}, matches the trainer name you gave")
+                : (Health.Suspect, $"{detail}, not the trainer name you gave");
+
+        // A 0/1 flag or a number under 32 matches most zeroed memory, so on its
+        // own it can only point at a lead; siblings on the same base decide.
+        if (name.Contains("IsConnected", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("CurrentBox", StringComparison.OrdinalIgnoreCase))
+            strength = Strength.Weak;
+
+        if (strength == Strength.Weak)
             return (Health.Suspect, $"{detail} — generic match, not confirmation");
         return (health, detail);
+    }
+
+    /// <summary>
+    /// True when a result means the offset has moved, by the same rule the home
+    /// screen uses: it didn't resolve, or a recognised offset reads wrong-looking
+    /// data and no other offset on the same static base reads right. Trade-only
+    /// offsets are never counted, since they read nothing outside a trade.
+    /// </summary>
+    public static bool LooksMoved(HealthResult r, IReadOnlySet<long> provenBases)
+        => !IsPartnerOnly(r.Entry.Name) && r.Health switch
+        {
+            Health.Broken => true,
+            Health.Suspect => CanJudge(r.Entry.Name)
+                              && !(r.Entry.StaticBase is { } b && provenBases.Contains(b)),
+            _ => false,
+        };
+
+    /// <summary>Static bases that at least one offset reads correctly through.</summary>
+    public static IReadOnlySet<long> ProvenBases(IEnumerable<HealthResult> results)
+        => results.Where(r => r.Health == Health.Good && r.Entry.StaticBase is not null)
+                  .Select(r => r.Entry.StaticBase!.Value)
+                  .ToHashSet();
+
+    /// <summary>Every result that <see cref="LooksMoved"/>.</summary>
+    public static IReadOnlyList<HealthResult> Moved(IReadOnlyList<HealthResult> results)
+    {
+        var proven = ProvenBases(results);
+        return results.Where(r => LooksMoved(r, proven)).ToList();
     }
 
     /// <summary>
@@ -193,8 +244,10 @@ public static class HealthCheck
 
         if (name.Contains("MyStatus", StringComparison.OrdinalIgnoreCase))
         {
+            // Any two bytes that aren't a control character decode as "a letter",
+            // so only names made of letters trainer names actually use count.
             var trainer = ReadUtf16(data, 0, 12);
-            return !string.IsNullOrWhiteSpace(trainer)
+            return Fixer.LooksLikeTrainerName(trainer)
                 ? (Health.Good, $"trainer \"{trainer}\"", Strength.Confirming)
                 : (Health.Suspect, "no readable trainer name at the start of the block", Strength.Confirming);
         }

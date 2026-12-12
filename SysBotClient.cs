@@ -40,6 +40,19 @@ public sealed class SysBotClient : IDisposable
     // and a desynchronised socket must not look usable.
     public bool Connected => _tcp.Connected && !_faulted;
 
+    /// <summary>
+    /// Raised once, from whichever thread noticed, when the connection stops being
+    /// usable, so a screen can stop showing "connected" and disable its buttons.
+    /// </summary>
+    public event Action? ConnectionLost;
+
+    private void MarkFaulted()
+    {
+        if (_faulted) return;
+        _faulted = true;
+        ConnectionLost?.Invoke();
+    }
+
     /// <summary>How long a connect may take before a wrong address is reported, rather than waiting ~20 s for Windows to give up.</summary>
     public const int ConnectTimeoutMs = 5_000;
 
@@ -109,7 +122,7 @@ public sealed class SysBotClient : IDisposable
             {
                 if (filled == capacity)
                 {
-                    _faulted = true;
+                    MarkFaulted();
                     throw new IOException(
                         $"Reply to '{command}' was not terminated as expected - the stream is out of sync.");
                 }
@@ -128,7 +141,7 @@ public sealed class SysBotClient : IDisposable
                 // the next read would start partway through someone else's.
                 if (at != filled - 1)
                 {
-                    _faulted = true;
+                    MarkFaulted();
                     throw new IOException(
                         $"Reply to '{command}' ran on past its terminator - the stream is out of sync.");
                 }
@@ -137,7 +150,7 @@ public sealed class SysBotClient : IDisposable
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
-            _faulted = true;
+            MarkFaulted();
             throw new TimeoutException(
                 $"sys-botbase did not answer '{command}' within {timeoutMs} ms.");
         }
@@ -145,7 +158,7 @@ public sealed class SysBotClient : IDisposable
         {
             // Cancelled by the caller, or a socket error. Either way some of the
             // reply may already be buffered, so the stream can no longer be framed.
-            _faulted = true;
+            MarkFaulted();
             throw;
         }
 
@@ -165,7 +178,7 @@ public sealed class SysBotClient : IDisposable
         // not of an unreadable address.
         if (payload.Length % 2 != 0)
         {
-            _faulted = true;
+            MarkFaulted();
             throw new IOException(
                 $"Reply to '{command}' had an odd number of hex digits - the stream is out of sync.");
         }
@@ -178,7 +191,7 @@ public sealed class SysBotClient : IDisposable
         catch (FormatException)
         {
             // Non-hex where hex belongs is the other signature of a shifted stream.
-            _faulted = true;
+            MarkFaulted();
             throw new IOException(
                 $"Reply to '{command}' was not valid hex - the stream is out of sync.");
         }

@@ -18,6 +18,9 @@ public sealed class RecoverTab : UserControl
     private readonly Recorder _recorder = new();
 
     private readonly TextBox _centre = new() { Width = 130 };
+    private readonly ComboBox _centreOn = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 230 };
+    private readonly Button _useChain = new() { Text = "Centre on this chain", Width = 150 };
+    private readonly Button _chainBack = new() { Text = "Find a chain SysBot can use", Width = 200, Enabled = false };
     private readonly TextBox _size = new() { Text = "0x100000", Width = 90 };
     private readonly TextBox _label = new() { Width = 130, Text = "overworld" };
     private readonly Button _snapshot = new() { Text = "Snapshot", Width = 90 };
@@ -60,6 +63,9 @@ public sealed class RecoverTab : UserControl
         _record.Click += async (_, _) => await ToggleRecordAsync();
         _intersect.Click += Intersect;
         _find.Click += FindContent;
+        _useChain.Click += async (_, _) => await CentreOnChainAsync();
+        _chainBack.Click += async (_, _) => await FindChainBackAsync();
+        _results.SelectedIndexChanged += (_, _) => _chainBack.Enabled = _ctx.Connected && _results.SelectedItems.Count == 1;
 
         var region = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = false };
         region.Controls.Add(new Label { Text = "Centre", AutoSize = true, Padding = new Padding(0, 6, 4, 0) });
@@ -74,6 +80,18 @@ public sealed class RecoverTab : UserControl
         region.Controls.Add(_interval);
         region.Controls.Add(new Label { Text = "s", AutoSize = true, Padding = new Padding(2, 6, 0, 0) });
 
+        var near = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = false };
+        near.Controls.Add(new Label { Text = "Look near", AutoSize = true, Padding = new Padding(0, 6, 4, 0) });
+        near.Controls.Add(_centreOn);
+        near.Controls.Add(_useChain);
+        near.Controls.Add(new Label
+        {
+            Text = "The data a chain points at lives where the chain ends, not in the game's pointer table.",
+            AutoSize = true,
+            ForeColor = Color.DimGray,
+            Padding = new Padding(8, 6, 0, 0),
+        });
+
         var search = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = false };
         search.Controls.Add(new Label { Text = "States", AutoSize = true, Padding = new Padding(0, 6, 4, 0) });
         search.Controls.Add(_expected);
@@ -84,6 +102,7 @@ public sealed class RecoverTab : UserControl
         content.Controls.Add(_content);
         content.Controls.Add(_contentKind);
         content.Controls.Add(_find);
+        content.Controls.Add(_chainBack);
 
         var split = new Panel { Dock = DockStyle.Fill };
         split.Controls.Add(_results);
@@ -92,6 +111,7 @@ public sealed class RecoverTab : UserControl
         Controls.Add(split);
         Controls.Add(content);
         Controls.Add(search);
+        Controls.Add(near);
         Controls.Add(region);
 
         _ctx.Changed += OnContextChanged;
@@ -102,14 +122,84 @@ public sealed class RecoverTab : UserControl
         var enabled = _ctx.Connected;
         _snapshot.Enabled = enabled;
         _record.Enabled = enabled;
+        _useChain.Enabled = enabled;
+        _chainBack.Enabled = enabled && _results.SelectedItems.Count == 1;
+
+        // Chains that still read right first: those are the ones whose objects are real.
+        var moved = HealthCheck.Moved(_ctx.LastHealth).Select(r => r.Entry.Name).ToHashSet();
+        var wanted = _centreOn.SelectedItem as string;
+        _centreOn.Items.Clear();
+        foreach (var e in _ctx.Entries.Where(e => e.Kind == OffsetKind.PointerChain).OrderBy(e => moved.Contains(e.Name)))
+            _centreOn.Items.Add(e.Name);
+        if (wanted is not null && _centreOn.Items.Contains(wanted))
+            _centreOn.SelectedItem = wanted;
+        else if (_centreOn.Items.Count > 0)
+            _centreOn.SelectedIndex = 0;
 
         if (_centre.Text.Length == 0)
         {
-            // Default to the first static base in the loaded file — after a patch
-            // that's the neighbourhood everything moved within.
-            var first = _ctx.Entries.FirstOrDefault(e => e.StaticBase is not null)?.StaticBase;
-            if (first is { } b && _ctx.MainBase != 0)
-                _centre.Text = $"0x{_ctx.MainBase + (ulong)b:X}";
+            // Default to where a chain that still reads right ends: state bytes and
+            // trainer data live there, on the heap, not in the static pointer table.
+            var good = _ctx.LastHealth.FirstOrDefault(r => r.Health == Health.Good && r.Entry.Kind == OffsetKind.PointerChain && r.Resolved != 0);
+            if (good is not null)
+                _centre.Text = $"0x{good.Resolved:X}";
+        }
+    }
+
+    private async Task CentreOnChainAsync()
+    {
+        if (_centreOn.SelectedItem is not string name) return;
+        var entry = _ctx.Entries.FirstOrDefault(e => e.Name == name);
+        if (entry is null) return;
+        try
+        {
+            var at = await _ctx.Require().PointerAllAsync(entry.Jumps, CancellationToken.None);
+            if (at == 0) { _ctx.Log($"{name} doesn't lead anywhere right now. Fix its base first (Base Sweep), or pick another chain."); return; }
+            _centre.Text = $"0x{at:X}";
+            _ctx.Log($"Centred on where {name} ends: 0x{at:X}. Take a snapshot to start.");
+        }
+        catch (UnreadableMemoryException)
+        {
+            _ctx.Log($"{name} doesn't lead anywhere right now. Fix its base first (Base Sweep), or pick another chain.");
+        }
+        catch (Exception ex)
+        {
+            _ctx.Log($"Could not follow {name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// A heap address changes every boot, so SysBot can't use it as it is. This
+    /// finds a chain to it through an object the loaded chains already reach.
+    /// </summary>
+    private async Task FindChainBackAsync()
+    {
+        if (_results.SelectedItems.Count != 1 || _results.SelectedItems[0].Tag is not ulong target) return;
+        _chainBack.Enabled = false;
+        try
+        {
+            _ctx.Log($"Looking for a chain SysBot can follow to 0x{target:X}…");
+            var chains = await ChainFinder.FindAsync(_ctx.Require(), _ctx.Entries, target, CancellationToken.None);
+            if (chains.Count == 0)
+            {
+                _ctx.Log(_ctx.MainBase != 0 && target >= _ctx.MainBase && target < _ctx.HeapBase
+                    ? $"No chain needed: 0x{target:X} is in the game's own data, at main + 0x{target - _ctx.MainBase:X}, which stays put between boots until the next update."
+                    : $"None of the loaded chains pass through an object that holds 0x{target:X}. This address will change next time the game starts, so it can't go in the offsets file as it is.");
+                return;
+            }
+
+            foreach (var c in chains.Take(5))
+                _ctx.Log($"  {c.Display}   through the object {c.Via} reaches, +0x{c.Offset:X} into it");
+            Clipboard.SetText(chains[0].Display);
+            _ctx.Log("The first chain is copied. Check it reads the right value after restarting the game before putting it in your offsets file.");
+        }
+        catch (Exception ex)
+        {
+            _ctx.Log($"Couldn't search for a chain: {ex.Message}");
+        }
+        finally
+        {
+            _chainBack.Enabled = _ctx.Connected && _results.SelectedItems.Count == 1;
         }
     }
 
@@ -256,7 +346,7 @@ public sealed class RecoverTab : UserControl
     private void AddResult(int index, string note)
     {
         var address = _recorder.AddressOf(index);
-        var row = new ListViewItem($"0x{address:X}");
+        var row = new ListViewItem($"0x{address:X}") { Tag = address };
         row.SubItems.Add($"+0x{index:X}");
         row.SubItems.Add(_recorder.Frames.Count > 0 ? $"0x{_recorder.ValueAt(_recorder.Frames[^1], index):X2}" : "—");
         row.SubItems.Add(_ctx.MainBase != 0 && address > _ctx.MainBase

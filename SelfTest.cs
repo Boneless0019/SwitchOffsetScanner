@@ -158,7 +158,7 @@ public static partial class SelfTest
         IReadOnlyList<SweepHit> hits = [];
         try
         {
-            hits = await BaseSweep.SweepAsync(client, moved, 0x200, 8, null, default);
+            hits = await BaseSweep.SweepAsync(client, moved, [moved], 0x200, 8, onlyPointerSlots: false, trainer: null, progress: null, default);
             sweepOutcome = $"{hits.Count} hit(s)";
         }
         catch (Exception ex)

@@ -25,6 +25,7 @@ public static partial class SelfTest
         failures += FixMyBotFindsTestsAndSaves().GetAwaiter().GetResult();
         failures += FixMyBotWontGuess().GetAwaiter().GetResult();
         failures += FixMyBotOnTheRealScarletLayout().GetAwaiter().GetResult();
+        failures += RunReviewFixTests();
         failures += ProfileRemembersWhatWorkingLooksLike();
         failures += FriendlyNamesReadWell();
         return failures;

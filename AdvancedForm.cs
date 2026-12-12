@@ -7,6 +7,7 @@ public sealed class AdvancedForm : Form
     private readonly TextBox _ip = new() { Text = "192.168.1.", Width = 130 };
     private readonly NumericUpDown _port = new() { Minimum = 1, Maximum = 65535, Value = 6000, Width = 70 };
     private readonly Button _connect = new() { Text = "Connect", Width = 90 };
+    private readonly Button _disconnect = new() { Text = "Disconnect", Width = 90, Enabled = false };
     private readonly Label _status = new() { Text = "not connected", AutoSize = true, ForeColor = Color.Gray, Padding = new Padding(8, 6, 0, 0) };
 
     private readonly TextBox _offsetsPath = new() { Width = 340, ReadOnly = true };
@@ -32,6 +33,7 @@ public sealed class AdvancedForm : Form
         _ctx.Log = Log;
 
         _connect.Click += async (_, _) => await ConnectAsync();
+        _disconnect.Click += (_, _) => Disconnect("Disconnected.");
         _browse.Click += (_, _) => Browse();
 
         _tabs.TabPages.Add(Wrap("Health Check", new HealthCheckTab(_ctx)));
@@ -72,6 +74,7 @@ public sealed class AdvancedForm : Form
         conn.Controls.Add(new Label { Text = "Port", AutoSize = true, Padding = new Padding(8, 6, 4, 0) });
         conn.Controls.Add(_port);
         conn.Controls.Add(_connect);
+        conn.Controls.Add(_disconnect);
         conn.Controls.Add(_status);
 
         var file = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = false };
@@ -95,16 +98,54 @@ public sealed class AdvancedForm : Form
     /// <summary>Looks for a SysBot checkout so the common case needs no clicking.</summary>
     private void TryAutoDiscover()
     {
-        var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-        foreach (var candidate in new[] { "BonesBot", "SysBot.NET" })
+        foreach (var root in OffsetSet.LikelyBotFolders())
         {
-            var root = Path.Combine(desktop, candidate);
-            var first = OffsetFile.Discover(root).FirstOrDefault(p => p.Contains("SV", StringComparison.Ordinal));
+            var first = OffsetFile.Discover(root).FirstOrDefault();
             if (first is null) continue;
             LoadOffsets(first);
+            Log("Once you connect, the file for the game that's running is picked automatically.");
             return;
         }
         Log("No SysBot checkout found automatically — use Browse to pick a PokeDataOffsets file.");
+    }
+
+    /// <summary>
+    /// After connecting, switch to the offsets file for the game the Switch is
+    /// actually running, when one sits in the same bot folder.
+    /// </summary>
+    private void PickFileForRunningGame(string titleId)
+    {
+        if (_ctx.OffsetsPath is not { } current) return;
+        foreach (var folder in OffsetSet.LikelyBotFolders().Where(f => current.StartsWith(f, StringComparison.OrdinalIgnoreCase)))
+        {
+            var match = OffsetSet.FindForGame(folder, titleId);
+            if (match is null || string.Equals(match, current, StringComparison.OrdinalIgnoreCase)) return;
+            Log($"The Switch is running {GameCatalog.NameOf(titleId)}, so switching to {Path.GetFileName(match)}.");
+            LoadOffsets(match);
+            return;
+        }
+    }
+
+    private void Disconnect(string message)
+    {
+        if (InvokeRequired) { BeginInvoke(() => Disconnect(message)); return; }
+        _ctx.Client?.Dispose();
+        _ctx.Client = null;
+        _status.Text = "not connected";
+        _status.ForeColor = Color.Gray;
+        _disconnect.Enabled = false;
+        Log(message);
+        _ctx.NotifyChanged();
+    }
+
+    private void OnConnectionLost()
+    {
+        if (InvokeRequired) { BeginInvoke(OnConnectionLost); return; }
+        _status.Text = "connection lost";
+        _status.ForeColor = Color.Firebrick;
+        _disconnect.Enabled = false;
+        Log("The connection to the Switch was lost. Press Connect to start again.");
+        _ctx.NotifyChanged();
     }
 
     private void Browse()
@@ -154,6 +195,7 @@ public sealed class AdvancedForm : Form
         {
             _ctx.Client?.Dispose();
             var client = new SysBotClient();
+            client.ConnectionLost += OnConnectionLost;
             _ctx.Client = client;
 
             Log($"Connecting to {_ip.Text}:{(int)_port.Value} …");
@@ -166,6 +208,8 @@ public sealed class AdvancedForm : Form
             _status.Text = $"connected — main 0x{_ctx.MainBase:X}  heap 0x{_ctx.HeapBase:X}";
             _status.ForeColor = Color.ForestGreen;
             Log($"Connected. Title {title}, main base 0x{_ctx.MainBase:X}, heap base 0x{_ctx.HeapBase:X}.");
+            _disconnect.Enabled = true;
+            PickFileForRunningGame(title);
         }
         catch (Exception ex)
         {

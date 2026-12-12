@@ -251,10 +251,10 @@ public static class Fixer
     /// Pointers into the game's own heap are tried before anything else.
     /// </summary>
     public static async Task<IReadOnlyList<long>> CandidateDeltasAsync(
-        SysBotClient client, long oldBase, ulong main, ulong heap, CancellationToken token)
+        SysBotClient client, long oldBase, ulong main, ulong heap, CancellationToken token, int range = SearchRange)
     {
-        var start = Math.Max(0, oldBase - SearchRange);
-        var end = oldBase + SearchRange + 8;
+        var start = Math.Max(0, oldBase - range);
+        var end = oldBase + range + 8;
         var table = await ReadMainAsync(client, start, (int)(end - start), token).ConfigureAwait(false);
 
         var heapHits = new List<long>();
@@ -307,6 +307,31 @@ public static class Fixer
     }
 
     // ---- scoring ---------------------------------------------------------
+
+    /// <summary>What trying one shift on a group of chains that share a static base showed.</summary>
+    public sealed record ShiftCheck(bool Accepted, int Chains, int Resolved, int Strong, string Evidence);
+
+    /// <summary>
+    /// Tries one shift on every chain in <paramref name="group"/> (chains that share
+    /// a static base) and applies the same bar Fix my bot uses. The first chain is
+    /// tried first, and a candidate is dropped at the first chain that fails, so a
+    /// miss costs one or two round trips.
+    /// </summary>
+    public static async Task<ShiftCheck> CheckShiftAsync(
+        SysBotClient client, IReadOnlyList<OffsetEntry> group, long delta, string? trainer, bool viaKnownShift, CancellationToken token)
+    {
+        var score = await ScoreAsync(client, group, delta, trainer, token).ConfigureAwait(false);
+        return new ShiftCheck(score.Accept(viaKnownShift), score.Chains, score.Resolved, score.Strong, score.Evidence);
+    }
+
+    /// <summary>The chains in <paramref name="entries"/> that share <paramref name="entry"/>'s static base and can be judged without a trade, with <paramref name="entry"/> first.</summary>
+    public static IReadOnlyList<OffsetEntry> SiblingsOf(OffsetEntry entry, IEnumerable<OffsetEntry> entries)
+    {
+        if (entry.StaticBase is not { } b || HealthCheck.IsPartnerOnly(entry.Name))
+            return [];
+        return [entry, .. entries.Where(e => e.Name != entry.Name && e.Kind == OffsetKind.PointerChain
+                                             && e.StaticBase == b && !HealthCheck.IsPartnerOnly(e.Name))];
+    }
 
     private enum Verdict { Fail, Neutral, Weak, Strong }
 
