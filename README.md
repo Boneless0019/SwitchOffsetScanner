@@ -1,6 +1,66 @@
 # Switch Offset Scanner
 
-Gets SysBot back online after a game patch moves the RAM offsets.
+Gets your SysBot working again after a Pokémon game update.
+
+When a game updates, the places in the Switch's memory that your bot reads can move, and
+the bot stops working. This app finds where they moved to, tests the new places, and saves
+the fix into your bot's files for you. You don't need to know what an offset is to use it.
+
+## Using it
+
+### First time: setup
+
+The first time you open the app, it walks you through three short steps:
+
+1. **Find your Switch.** It searches your home network for Switches running sys-botbase.
+   If it can't find yours, type the Switch's address (on the Switch: System Settings >
+   Internet > Connection Status, "IP Address"). If something is wrong, it says what in
+   plain words: sys-botbase isn't running, nothing answered, no game is open, and so on.
+2. **Find your bot folder.** It looks in the usual places (like `Desktop\BonesBot`) and
+   shows which games it found settings for. You can browse to it if it's somewhere else.
+3. **Name it** (for example "Living room Switch") and finish.
+
+You can add more Switches any time with **Add a Switch**.
+
+### Every day: the home screen
+
+The home screen shows each of your Switches with one of these:
+
+- **Working**: everything your bot reads is where it should be.
+- **Needs fixing**: something moved, usually because the game updated. A **Fix my bot**
+  button appears.
+- **Can't reach**: the Switch didn't answer. The card says why and what to try.
+
+When you connect, the app asks the Switch which game is running and its version, and
+compares that with your bot's files. If the game was updated, it tells you plainly, for
+example "Pokémon Scarlet was updated from 4.0.0 to 4.0.1".
+
+**See what was checked** lists each thing your bot reads in plain words, such as "Reads
+the Pokémon in your boxes", with Working or Moved next to it.
+
+### After a game update: Fix my bot
+
+1. Stop your bot, stand somewhere in the open world with no menus open, and keep the
+   Switch awake.
+2. Press **Fix my bot**. It finds where everything moved, then tests the new places on
+   your Switch before offering to save.
+3. Press **Save the fix**. Your old file is kept as a backup next to it (named
+   `...backup-<date>`), and the game version in your bot's files is updated to match.
+4. Rebuild your bot (in Visual Studio: Build, then Rebuild Solution) and start it again.
+   The app can't do this part for you, because your bot reads these settings when it's
+   built.
+
+If it can't find something with confidence, it says so and saves nothing it isn't sure
+about. Settings that are only used during a trade can't be tested without a trade
+partner, so they're marked as untested.
+
+### Advanced tools
+
+The original three tools (Health Check, Base Sweep and Recover) are still here, under
+**Advanced tools** at the bottom of the home screen, or by starting the app with
+`--advanced`. The rest of this page describes them.
+
+# Advanced tools
 
 Dependency-free by design: it speaks sys-botbase over a raw socket and reads
 `PokeDataOffsets*.cs` as **text**, so it never links `SysBot.Pokemon` and never costs
@@ -41,7 +101,7 @@ patched again. The live risk is **SV and PLZA**.
 The first thing to run after a patch — and worth running while things still work, so you
 know what green looks like.
 
-1. **Stop the bot.** sys-botbase accepts one connection at a time.
+1. **Stop the bot**, so the two don't get in each other's way while you check.
 2. Enter the same IP the bot uses, **Connect**. It shows the title id and the main/heap
    bases, which alone confirms sys-botbase is alive.
 3. Pick a `PokeDataOffsets*.cs` (it looks for `Desktop/BonesBot` on its own).
@@ -121,15 +181,23 @@ on Health Check, and re-run. Back out with B before confirming.
 ## Command line
 
 ```
+SwitchOffsetScanner.exe                                        # home screen
+SwitchOffsetScanner.exe --advanced                             # the advanced tools
 SwitchOffsetScanner.exe --parse path\to\PokeDataOffsetsSV.cs   # chains grouped by base
-SwitchOffsetScanner.exe --selftest                             # pure-logic checks
+SwitchOffsetScanner.exe --selftest                             # self-tests, including a fake Switch
 ```
 
 ## Status
 
-**Verified:** the parser against the real SV, SWSH, PLZA and LA files, and 11 self-tests
-covering frame diffing, state-sequence intersection (including rejecting a two-of-three
-decoy), content search and offset parsing.
+**Verified:** the parser against the real SV, SWSH, PLZA, LA and BDSP files, and the
+self-tests (`--selftest`). They include a fake Switch that speaks sys-botbase, on which
+Fix my bot is run end to end: a simulated game update that moves every base, with decoy
+pointers, using both a small test file and the real Scarlet/Violet file. It finds every
+moved base, isn't fooled by the decoys, refuses to guess when it can't confirm, tests the
+fix and saves it with a backup.
+
+**Not yet checked on a real Switch:** the screens themselves, the network search on a real
+home network, and Fix my bot after a real game update.
 
 **Unverified:** everything that talks to a Switch. There was no console on the machine this
 was written on. The wire format was taken from `SysBot.Base` (`SwitchCommand.cs`,

@@ -9,7 +9,7 @@ namespace SwitchOffsetScanner;
 /// Switch stays unverified until it meets one, but this is the half that can be
 /// checked, and it's where an off-by-one would hide.
 /// </summary>
-public static class SelfTest
+public static partial class SelfTest
 {
     public static int Run()
     {
@@ -25,6 +25,7 @@ public static class SelfTest
         failures += FlatOffsetsKnowTheirBase();
         failures += ParserReadsBdspOverrides();
         failures += FlatOffsetsAreReadFromTheirBase().GetAwaiter().GetResult();
+        failures += RunEasyModeTests();
 
         Console.WriteLine(failures == 0 ? "\nAll self-tests passed." : $"\n{failures} self-test(s) FAILED.");
         return failures;
