@@ -13,6 +13,13 @@ internal static class Program
             return;
         }
 
+        if (args.Length >= 1 && args[0] == "--advanced")
+        {
+            ApplicationConfiguration.Initialize();
+            Application.Run(new AdvancedForm());
+            return;
+        }
+
         if (args.Length >= 1 && args[0] == "--selftest")
         {
             Environment.ExitCode = SelfTest.Run();
@@ -20,7 +27,7 @@ internal static class Program
         }
 
         ApplicationConfiguration.Initialize();
-        Application.Run(new MainForm());
+        Application.Run(new HomeForm());
     }
 
     private static void ParseOnly(string path)

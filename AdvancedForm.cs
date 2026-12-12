@@ -1,6 +1,6 @@
 namespace SwitchOffsetScanner;
 
-public sealed class MainForm : Form
+public sealed class AdvancedForm : Form
 {
     private readonly ScannerContext _ctx = new();
 
@@ -22,9 +22,9 @@ public sealed class MainForm : Form
         Font = new Font(FontFamily.GenericMonospace, 8.5f),
     };
 
-    public MainForm()
+    public AdvancedForm()
     {
-        Text = "Switch Offset Scanner";
+        Text = "Switch Offset Scanner: Advanced tools";
         Width = 1060;
         Height = 800;
         MinimumSize = new Size(900, 620);
@@ -40,6 +40,15 @@ public sealed class MainForm : Form
 
         Controls.Add(BuildLayout());
         TryAutoDiscover();
+    }
+
+    /// <summary>Opens the advanced tools already pointed at a Switch and its offsets file.</summary>
+    public AdvancedForm(string? ip, string? offsetsPath) : this()
+    {
+        if (!string.IsNullOrWhiteSpace(ip))
+            _ip.Text = ip;
+        if (!string.IsNullOrWhiteSpace(offsetsPath) && File.Exists(offsetsPath))
+            LoadOffsets(offsetsPath);
     }
 
     private static TabPage Wrap(string title, Control content)
@@ -163,7 +172,7 @@ public sealed class MainForm : Form
             _status.Text = "not connected";
             _status.ForeColor = Color.Firebrick;
             Log($"Connect failed: {ex.Message}");
-            Log("Check the bot is stopped — sys-botbase accepts one connection at a time.");
+            Log(Plain.CantConnect(_ip.Text.Trim(), ex));
         }
         finally
         {
