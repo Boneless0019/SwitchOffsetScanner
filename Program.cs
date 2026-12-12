@@ -44,9 +44,10 @@ internal static class Program
         var flats = entries.Where(e => e.Kind == OffsetKind.FlatAddress).ToList();
         if (flats.Count > 0)
         {
-            Console.WriteLine($"  {flats.Count} flat addresses (no shared base - each breaks independently):");
+            Console.WriteLine($"  {flats.Count} flat addresses, read relative to the {(flats[0].Base == FlatBase.Main ? "main" : "heap")} base"
+                + " (no shared base - each breaks independently):");
             foreach (var f in flats.Take(5))
-                Console.WriteLine($"    0x{f.Address:X}  {f.Name}");
+                Console.WriteLine($"    {f.Display}  {f.Name}");
             if (flats.Count > 5)
                 Console.WriteLine($"    … and {flats.Count - 5} more");
         }

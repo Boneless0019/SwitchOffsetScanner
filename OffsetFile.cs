@@ -8,18 +8,38 @@ public enum OffsetKind
     /// <summary>A pointer chain: static base followed by struct field hops (SV, LA, PLZA).</summary>
     PointerChain,
 
-    /// <summary>A flat absolute heap address (SWSH). No chain, no shared base.</summary>
+    /// <summary>A flat offset (SWSH, and a few in PLZA). No chain, no shared base. See <see cref="FlatBase"/>.</summary>
     FlatAddress,
 }
 
-public sealed record OffsetEntry(string Name, OffsetKind Kind, IReadOnlyList<long> Jumps, ulong Address)
+/// <summary>
+/// What a flat offset is relative to. SysBot never reads these as absolute
+/// addresses: SWSH reads every one with ReadBytesAsync, which is sys-botbase's
+/// heap-relative "peek", and PLZA reads its OverworldOffset, MenuOffset and
+/// ConnectedOffset with ReadBytesMainAsync, which is "peekMain".
+/// </summary>
+public enum FlatBase
+{
+    /// <summary>Heap base + offset (sys-botbase "peek"). SysBot's default read, used by SWSH.</summary>
+    Heap,
+
+    /// <summary>Main NSO base + offset (sys-botbase "peekMain"). Used by PLZA.</summary>
+    Main,
+}
+
+public sealed record OffsetEntry(
+    string Name,
+    OffsetKind Kind,
+    IReadOnlyList<long> Jumps,
+    ulong Address,
+    FlatBase Base = FlatBase.Heap)
 {
     /// <summary>The static base — the part a game patch moves. Null for flat addresses.</summary>
     public long? StaticBase => Kind == OffsetKind.PointerChain && Jumps.Count > 0 ? Jumps[0] : null;
 
     public string Display => Kind == OffsetKind.PointerChain
         ? $"[{string.Join(", ", Jumps.Select(j => $"0x{j:X}"))}]"
-        : $"0x{Address:X}";
+        : $"{(Base == FlatBase.Main ? "main" : "heap")}+0x{Address:X}";
 }
 
 /// <summary>
@@ -37,6 +57,11 @@ public static class OffsetFile
     // public const uint BoxStartOffset = 0x45075880;
     private static readonly Regex FlatPattern = new(
         @"public\s+const\s+(?:uint|ulong)\s+(?<name>\w+)\s*=\s*0x(?<value>[0-9A-Fa-f]+)\s*;",
+        RegexOptions.Compiled);
+
+    // public class PokeDataOffsetsLZA
+    private static readonly Regex ClassPattern = new(
+        @"class\s+PokeDataOffsets(?<game>\w+)",
         RegexOptions.Compiled);
 
     // public const string SVGameVersion = "4.0.0";
@@ -61,6 +86,7 @@ public static class OffsetFile
                 entries.Add(new OffsetEntry(m.Groups["name"].Value, OffsetKind.PointerChain, jumps, 0));
         }
 
+        var flatBase = FlatBaseFor(source);
         foreach (Match m in FlatPattern.Matches(source))
         {
             var name = m.Groups["name"].Value;
@@ -76,10 +102,24 @@ public static class OffsetFile
             // not be peeked — a read there would just fail confusingly.
             if (value >= 0x0100_0000_0000_0000)
                 continue;
-            entries.Add(new OffsetEntry(name, OffsetKind.FlatAddress, [], value));
+            entries.Add(new OffsetEntry(name, OffsetKind.FlatAddress, [], value, flatBase));
         }
 
         return entries;
+    }
+
+    /// <summary>
+    /// Which base this file's flat offsets are read from. Only PLZA
+    /// (PokeDataOffsetsLZA) keeps main-relative flat offsets; every other game
+    /// with flat offsets (SWSH) reads them off the heap, which is also what
+    /// SysBot's plain ReadBytesAsync does, so that's the default.
+    /// </summary>
+    public static FlatBase FlatBaseFor(string source)
+    {
+        var m = ClassPattern.Match(source);
+        return m.Success && m.Groups["game"].Value.Contains("LZA", StringComparison.OrdinalIgnoreCase)
+            ? FlatBase.Main
+            : FlatBase.Heap;
     }
 
     public static string? ParseGameVersion(string source)

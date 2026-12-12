@@ -201,6 +201,11 @@ public sealed class SysBotClient : IDisposable
     public Task<byte[]> PeekAbsoluteAsync(ulong address, int count, CancellationToken token)
         => ReadAsync($"peekAbsolute 0x{address:X16} {count}", count, token);
 
+    /// <summary>Reads at heap base + <paramref name="offset"/>, like SysBot's ReadBytesAsync.</summary>
+    public Task<byte[]> PeekHeapAsync(ulong offset, int count, CancellationToken token)
+        => ReadAsync($"peek 0x{offset:X16} {count}", count, token);
+
+    /// <summary>Reads at main NSO base + <paramref name="offset"/>, like SysBot's ReadBytesMainAsync.</summary>
     public Task<byte[]> PeekMainAsync(ulong offset, int count, CancellationToken token)
         => ReadAsync($"peekMain 0x{offset:X16} {count}", count, token);
 

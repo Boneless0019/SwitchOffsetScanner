@@ -22,6 +22,8 @@ public static class SelfTest
         failures += RecognisedFactsStillConfirmASweepCandidate();
         failures += UnreadableMemoryDoesNotKillTheConnection().GetAwaiter().GetResult();
         failures += BadFramingStillAbandonsTheConnection().GetAwaiter().GetResult();
+        failures += FlatOffsetsKnowTheirBase();
+        failures += FlatOffsetsAreReadFromTheirBase().GetAwaiter().GetResult();
 
         Console.WriteLine(failures == 0 ? "\nAll self-tests passed." : $"\n{failures} self-test(s) FAILED.");
         return failures;
@@ -216,6 +218,70 @@ public static class SelfTest
                 caught?.Message ?? "no exception");
         }
         return failuresHere;
+    }
+
+    /// <summary>
+    /// SWSH's flat offsets are heap-relative and PLZA's are main-relative. They
+    /// used to be read as absolute addresses, which is wrong for both games.
+    /// </summary>
+    private static int FlatOffsetsKnowTheirBase()
+    {
+        const string swsh = """
+            public class PokeDataOffsetsSWSH
+            {
+                public const uint CurrentBoxOffset = 0x450C680E;
+            }
+            """;
+        const string lza = """
+            public class PokeDataOffsetsLZA
+            {
+                public IReadOnlyList<long> MyStatusPointer { get; } = [0x610A710, 0xA0, 0x40];
+                // Main offsets
+                public const uint OverworldOffset = 0x610C858;
+            }
+            """;
+
+        var swshFlat = OffsetFile.Parse(swsh).Single(e => e.Name == "CurrentBoxOffset");
+        var lzaFlat = OffsetFile.Parse(lza).Single(e => e.Name == "OverworldOffset");
+
+        return Check("SWSH flat offsets are heap-relative", swshFlat.Base == FlatBase.Heap, swshFlat.Display)
+             + Check("PLZA flat offsets are main-relative", lzaFlat.Base == FlatBase.Main, lzaFlat.Display);
+    }
+
+    private static async Task<int> FlatOffsetsAreReadFromTheirBase()
+    {
+        using var fake = PatchedConsole();
+        // Plant recognisable values at heap + 0x500 and main + 0x3000. Neither
+        // 0x500 nor 0x3000 is mapped as an absolute address, so reading them
+        // the old way can only fail.
+        fake.Poke(fake.HeapBase + 0x500, [3]);     // box 4
+        fake.Poke(fake.MainBase + 0x3000, [0x11]); // overworld
+
+        using var client = new SysBotClient();
+        await client.ConnectAsync("127.0.0.1", fake.Port, default);
+
+        var box = new OffsetEntry("CurrentBoxOffset", OffsetKind.FlatAddress, [], 0x500, FlatBase.Heap);
+        var overworld = new OffsetEntry("OverworldOffset", OffsetKind.FlatAddress, [], 0x3000, FlatBase.Main);
+        var boxResult = await HealthCheck.CheckAsync(client, box, false, default, fake.HeapBase, fake.MainBase);
+        var overworldResult = await HealthCheck.CheckAsync(client, overworld, false, default, fake.HeapBase, fake.MainBase);
+
+        List<string> sent;
+        lock (fake.Commands) sent = [.. fake.Commands];
+
+        return Check(
+                "a heap-relative flat offset is read with peek",
+                sent.Contains("peek 0x0000000000000500 64") && boxResult.Health == Health.Good,
+                $"{boxResult.Health}: {boxResult.Detail}")
+             + Check(
+                "a main-relative flat offset is read with peekMain",
+                sent.Contains("peekMain 0x0000000000003000 64") && overworldResult.Health == Health.Good,
+                $"{overworldResult.Health}: {overworldResult.Detail}")
+             + Check(
+                "flat offsets report their absolute address",
+                boxResult.Resolved == fake.HeapBase + 0x500 && overworldResult.Resolved == fake.MainBase + 0x3000)
+             + Check(
+                "no flat offset is read as an absolute address",
+                !sent.Any(c => c.StartsWith("peekAbsolute", StringComparison.Ordinal)));
     }
 
     private static int Check(string name, bool ok, string detail = "")

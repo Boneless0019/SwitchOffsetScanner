@@ -45,12 +45,15 @@ public sealed class FakeSysBotBase : IDisposable
     /// <summary>Maps memory at an absolute address.</summary>
     public void Map(ulong start, byte[] data) => _regions.Add((start, data));
 
-    /// <summary>Writes a little-endian pointer into mapped memory.</summary>
-    public void WritePointer(ulong address, ulong value)
+    /// <summary>Writes bytes into memory that is already mapped.</summary>
+    public void Poke(ulong address, byte[] bytes)
     {
-        var (start, data) = _regions.First(r => address >= r.Start && address + 8 <= r.Start + (ulong)r.Data.Length);
-        BitConverter.GetBytes(value).CopyTo(data, (int)(address - start));
+        var (start, data) = _regions.First(r => address >= r.Start && address + (ulong)bytes.Length <= r.Start + (ulong)r.Data.Length);
+        bytes.CopyTo(data, (int)(address - start));
     }
+
+    /// <summary>Writes a little-endian pointer into mapped memory.</summary>
+    public void WritePointer(ulong address, ulong value) => Poke(address, BitConverter.GetBytes(value));
 
     private bool TryRead(ulong address, int count, out byte[] result)
     {

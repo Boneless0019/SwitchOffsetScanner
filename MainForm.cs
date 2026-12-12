@@ -125,6 +125,8 @@ public sealed class MainForm : Form
 
             Log($"Loaded {Path.GetFileName(path)}: {chains} pointer chains, {flats} flat addresses"
                 + (version is null ? "" : $", game version {version}"));
+            if (flats > 0)
+                Log($"Flat addresses are read relative to the {(OffsetFile.FlatBaseFor(source) == FlatBase.Main ? "main" : "heap")} base, as SysBot reads them.");
             if (chains > 0)
                 Log($"Those {chains} chains share only {bases} static bases — a patch moves the bases, not the trails.");
 

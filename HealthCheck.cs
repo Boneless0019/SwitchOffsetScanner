@@ -45,7 +45,9 @@ public static class HealthCheck
         SysBotClient client,
         OffsetEntry entry,
         bool partnerConnected,
-        CancellationToken token)
+        CancellationToken token,
+        ulong heapBase = 0,
+        ulong mainBase = 0)
     {
         const int sampleSize = 0x40;
 
@@ -62,8 +64,20 @@ public static class HealthCheck
             }
             else
             {
-                resolved = entry.Address;
-                sample = await client.PeekAbsoluteAsync(resolved, sampleSize, token).ConfigureAwait(false);
+                // A flat offset is relative to the heap or main base, never an
+                // absolute address. Read it the way SysBot does ("peek" or
+                // "peekMain"), so the base comes from the console itself. The
+                // bases passed in only make the Resolved column absolute.
+                if (entry.Base == FlatBase.Main)
+                {
+                    sample = await client.PeekMainAsync(entry.Address, sampleSize, token).ConfigureAwait(false);
+                    resolved = mainBase + entry.Address;
+                }
+                else
+                {
+                    sample = await client.PeekHeapAsync(entry.Address, sampleSize, token).ConfigureAwait(false);
+                    resolved = heapBase + entry.Address;
+                }
             }
         }
         catch (UnreadableMemoryException)

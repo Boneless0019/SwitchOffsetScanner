@@ -49,12 +49,13 @@ public sealed class HealthCheckTab : UserControl
         var all = new List<HealthResult>();
         foreach (var entry in _ctx.Entries)
         {
-            var result = await HealthCheck.CheckAsync(client, entry, _partner.Checked, CancellationToken.None);
+            var result = await HealthCheck.CheckAsync(
+                client, entry, _partner.Checked, CancellationToken.None, _ctx.HeapBase, _ctx.MainBase);
             all.Add(result);
 
             var row = new ListViewItem(entry.Name);
             row.SubItems.Add(entry.Kind == OffsetKind.PointerChain ? "chain" : "flat");
-            row.SubItems.Add(entry.StaticBase is { } b ? $"0x{b:X}" : "—");
+            row.SubItems.Add(entry.StaticBase is { } b ? $"0x{b:X}" : entry.Display);
             row.SubItems.Add(result.Resolved == 0 ? "—" : $"0x{result.Resolved:X}");
             row.SubItems.Add(result.Health.ToString());
             row.SubItems.Add(result.Detail);
