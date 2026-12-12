@@ -38,7 +38,15 @@ public static class HealthCheck
         "Trader2",
     ];
 
-    private static bool IsPartnerOnly(string name)
+    /// <summary>
+    /// True when <see cref="Judge"/> has a rule for this name, so a Suspect verdict
+    /// means "the data looks wrong" rather than "found, but nothing to check it with".
+    /// </summary>
+    public static bool CanJudge(string name)
+        => new[] { "Overworld", "PortalBoxStatus", "IsConnected", "CurrentBox", "MyStatus", "BoxStart", "Pokemon" }
+            .Any(n => name.Contains(n, StringComparison.OrdinalIgnoreCase));
+
+    public static bool IsPartnerOnly(string name)
         => PartnerOnly.Any(p => name.Contains(p, StringComparison.OrdinalIgnoreCase));
 
     public static async Task<HealthResult> CheckAsync(
@@ -216,6 +224,13 @@ public static class HealthCheck
         0x14 => "box/trade",
         _ => "unknown",
     };
+
+    /// <summary>The trainer name at the start of a MyStatus block, or null when there isn't a readable one.</summary>
+    public static string? TrainerName(byte[] myStatus)
+    {
+        var name = ReadUtf16(myStatus, 0, 12);
+        return string.IsNullOrWhiteSpace(name) ? null : name;
+    }
 
     private static string ReadUtf16(byte[] data, int start, int maxChars)
     {
