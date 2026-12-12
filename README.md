@@ -18,6 +18,8 @@ The first time you open the app, it walks you through three short steps:
    plain words: sys-botbase isn't running, nothing answered, no game is open, and so on.
 2. **Find your bot folder.** It looks in the usual places (like `Desktop\BonesBot`) and
    shows which games it found settings for. You can browse to it if it's somewhere else.
+   It also checks this PC has the .NET SDK, which rebuilding your bot needs, and links to
+   the free download if it doesn't.
 3. **Name it** (for example "Living room Switch") and finish.
 
 You can add more Switches any time with **Add a Switch**.
@@ -46,9 +48,11 @@ the Pokémon in your boxes", with Working or Moved next to it.
    your Switch before offering to save.
 3. Press **Save the fix**. Your old file is kept as a backup next to it (named
    `...backup-<date>`), and the game version in your bot's files is updated to match.
-4. Rebuild your bot (in Visual Studio: Build, then Rebuild Solution) and start it again.
-   The app can't do this part for you, because your bot reads these settings when it's
-   built.
+4. Press **Build and restart bot**. Your bot reads these settings when it's built, so it
+   has to be built again. The app closes your bot if it's open (the same as clicking its X,
+   never forced), builds it the way Visual Studio does, and starts it again. If anything
+   goes wrong it says what in plain words, and your saved fix stays either way. You can
+   still rebuild in Visual Studio yourself (Build, then Rebuild Solution) if you prefer.
 
 If it can't find something with confidence, it says so and saves nothing it isn't sure
 about. Settings that are only used during a trade can't be tested without a trade
@@ -102,6 +106,7 @@ The first thing to run after a patch — and worth running while things still wo
 know what green looks like.
 
 1. **Stop the bot**, so the two don't get in each other's way while you check.
+   **Disconnect** lets go of the Switch without closing the app.
 2. Enter the same IP the bot uses, **Connect**. It shows the title id and the main/heap
    bases, which alone confirms sys-botbase is alive.
 3. Pick a `PokeDataOffsets*.cs` (it looks for `Desktop/BonesBot` on its own).
@@ -114,14 +119,16 @@ Each offset resolves and gets judged against what it's supposed to hold:
 | `OverworldPointer`, `PortalBoxStatusPointer` | `0x11` / `0x10` / `0x14` |
 | `IsConnectedPointer` | 0 or 1 |
 | `CurrentBoxPointer` | 0–31 |
-| `MyStatusPointer` | a readable UTF-16 trainer name |
+| `MyStatusPointer` | a trainer name made of letters trainer names use |
 | `BoxStartPokemonPointer` | high-entropy slot data |
 
 Those state values aren't invented — they're what `PokeRoutineExecutor9SV` already relies
 on (`0x11` overworld, `0x10` portal, `0x14` box).
 
-Then it **groups the failures by static base**. If all four chains off `0x47350D8` are red
-and everything else is green, exactly one number moved.
+Then it **groups the moved chains by static base**. A chain counts as moved when it doesn't
+resolve, or when it resolves but reads the wrong kind of data and no other chain on the same
+base reads right (after a patch the old base usually still points *somewhere*). If all four
+chains off `0x47350D8` are marked and everything else is green, exactly one number moved.
 
 ### Offsets that need a trade partner
 
@@ -141,14 +148,22 @@ old trail and simply tries candidate bases: resolve `[candidate, ...oldTrail]`, 
 what it lands on with the same test Health Check uses. The first one that reads back a
 sane trainer name, or a valid `0x10`/`0x11`/`0x14`, is your answer.
 
-That's one round trip per candidate instead of a RAM-dump pointer search. At the default
-±128 KB with an 8-byte step it's about 32,000 probes — minutes, not days. A general
-pointer search is deliberately **not** included; it wants full RAM dumps and
-PointerSearcher-SSD, and it solves a problem you don't actually have.
+A candidate only counts when **every chain on the same static base** reads right with it,
+by the same tests Fix my bot uses. Bases move as a whole, so a real hit fixes its siblings
+and a lucky one doesn't. Weak facts (a 0 or 1, a number under 32) can't confirm a base on
+their own, the overworld byte must be `0x11` (so stand in the overworld while sweeping),
+and if you type your trainer name, the trainer name must match it.
 
-Then **Apply delta to all broken chains**. The bases sit close together and patches usually
+By default it only tries slots in the game's pointer table that actually hold a pointer,
+read in a handful of bulk reads: a few hundred round trips instead of about 32,000. Untick
+that to try every 8 bytes (the step must be a multiple of 8). A general pointer search is
+deliberately **not** included; it wants full RAM dumps and PointerSearcher-SSD, and it
+solves a problem you don't actually have.
+
+Then **Apply delta to all moved chains**. The bases sit close together and patches usually
 displace them as a group, so the delta that fixed one commonly fixes the rest in a single
-pass. When it does, the whole file falls out of one sweep.
+pass. **Save fixed bases to the offsets file** writes them in and keeps the old file as a
+backup. (Fix my bot on the home screen also updates the game version line.)
 
 ## Recover
 
@@ -167,6 +182,15 @@ like a distinct "surprise trade is searching" state byte.
 
 Frames are stored as deltas against the first capture, so recording for minutes costs
 kilobytes rather than gigabytes.
+
+- **Look near** centres the region on where a chain ends. State bytes and trainer data live
+  there, on the heap, not in the game's pointer table. It defaults to a chain that still
+  reads right.
+- **Find a chain SysBot can use**: a heap address changes every time the game starts, so it
+  can't go in an offsets file as it is. Select a result and this follows the chains your
+  file already has, one hop at a time; when the address sits inside an object one of them
+  reaches, it gives you that chain plus the distance into the object (and copies it). Check
+  it after restarting the game before you use it.
 
 ### Finding the surprise-trade state byte
 
@@ -196,8 +220,12 @@ pointers, using both a small test file and the real Scarlet/Violet file. It find
 moved base, isn't fooled by the decoys, refuses to guess when it can't confirm, tests the
 fix and saves it with a backup.
 
+The self-tests also cover the advanced tools (moved chains, sweeps confirmed by sibling
+chains, Recover's chain back) and Build and restart bot, including a real `dotnet build`
+of a small program and its error messages.
+
 **Not yet checked on a real Switch:** the screens themselves, the network search on a real
-home network, and Fix my bot after a real game update.
+home network, Fix my bot after a real game update, and building and restarting a real bot.
 
 **Unverified:** everything that talks to a Switch. There was no console on the machine this
 was written on. The wire format was taken from `SysBot.Base` (`SwitchCommand.cs`,

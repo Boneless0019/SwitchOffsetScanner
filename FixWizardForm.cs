@@ -291,11 +291,149 @@ public sealed class FixWizardForm : Form
         s.Controls.Add(UiTheme.Paragraph(
             $"Your old {(backups.Count == 1 ? "file is" : "files are")} backed up next to the new one, with a name ending in \".backup\" and today's date.", 620));
         s.Controls.Add(UiTheme.Paragraph("One last step, because your bot only reads these files when it's built:", 620, UiTheme.Text));
-        s.Controls.Add(Item("1", "Rebuild your bot. In Visual Studio: Build, then Rebuild Solution."));
-        s.Controls.Add(Item("2", "Start your bot again."));
+
+        var project = _botFolder is null ? null : BotBuilder.FindProject(_botFolder);
+        if (project is not null)
+        {
+            s.Controls.Add(UiTheme.Paragraph(
+                "Press Build and restart bot and I'll do it for you: I close your bot if it's open, build it with the fix, and start it again. "
+                + "Or do it yourself: in Visual Studio, Build, then Rebuild Solution, then start your bot.", 620));
+        }
+        else
+        {
+            s.Controls.Add(Item("1", "Rebuild your bot. In Visual Studio: Build, then Rebuild Solution."));
+            s.Controls.Add(Item("2", "Start your bot again."));
+        }
         if (plan.Bases.Any(b => !b.TestedNow))
             s.Controls.Add(UiTheme.Paragraph("The trade settings can only be tested during a real trade. If your first trade fails, run Fix my bot again.", 620));
-        SetPage(s, "Done", Close, null, null);
+
+        if (project is not null)
+            SetPage(s, "Build and restart bot", () => _ = RebuildAsync(project), "I'll do it myself", Close);
+        else
+            SetPage(s, "Done", Close, null, null);
+    }
+
+    // ---- 4. Build and restart ----------------------------------------------
+
+    private async Task RebuildAsync(BotProject project)
+    {
+        var s = UiTheme.Stack();
+        s.Controls.Add(UiTheme.Heading("Rebuilding your bot"));
+        var step = UiTheme.Paragraph("Checking this PC can build your bot…", 620, UiTheme.Text);
+        var bar = new ProgressBar { Style = ProgressBarStyle.Marquee, Width = 600, Height = 10, Margin = new Padding(0, 14, 0, 6) };
+        s.Controls.Add(step);
+        s.Controls.Add(bar);
+        _run = new CancellationTokenSource();
+        var token = _run.Token;
+        SetPage(s, null, null, "Stop", () => _run?.Cancel());
+
+        void Say(string text) => step.Text = text;
+        var progress = new Progress<string>(Say);
+
+        try
+        {
+            var sdk = await BotBuilder.CheckSdkAsync(project, token);
+            if (!sdk.Ready)
+            {
+                ShowBuildProblem(project, sdk.Message, null, offerDownload: true);
+                return;
+            }
+
+            // Close the bot the way its X button does, so it saves its settings. Never forced.
+            var running = await Task.Run(() => BotBuilder.RunningBots(project), token);
+            var runningPaths = running.Select(BotBuilder.PathOf).OfType<string>().ToList();
+            var configuration = BotBuilder.InferConfiguration(project, runningPaths);
+            if (running.Count > 0)
+            {
+                Say(running.Count == 1 ? "Closing your bot…" : $"Closing your {running.Count} bot windows…");
+                foreach (var p in running)
+                {
+                    using (p)
+                    {
+                        if (!await BotBuilder.CloseAsync(p, token))
+                        {
+                            ShowBuildProblem(project,
+                                "Your bot didn't close by itself, so I left it alone. Close the SysBot window yourself (stop any trades first), then press Try again.",
+                                null, offerDownload: false);
+                            return;
+                        }
+                    }
+                }
+            }
+
+            var result = await Task.Run(() => BotBuilder.BuildAsync(project, configuration, progress, token), token);
+            if (!result.Succeeded)
+            {
+                ShowBuildProblem(project, result.Message, result.Log, offerDownload: false);
+                return;
+            }
+
+            Say("Starting your bot…");
+            var starts = Math.Max(1, running.Count);
+            for (int i = 0; i < starts; i++)
+                BotBuilder.Start(result.ExePath!);
+
+            var done = UiTheme.Stack();
+            done.Controls.Add(UiTheme.Heading("Your bot is running again"));
+            done.Controls.Add(UiTheme.Paragraph(
+                "It was rebuilt with the fix and started. Press Start in SysBot if it doesn't start trading on its own.", 620, UiTheme.Text));
+            SetPage(done, "Done", Close, null, null);
+        }
+        catch (OperationCanceledException)
+        {
+            ShowBuildProblem(project, "Stopped. Your saved fix is still there; your bot just hasn't been rebuilt yet.", null, offerDownload: false);
+        }
+        catch (Exception ex)
+        {
+            ShowBuildProblem(project, $"Something went wrong while rebuilding: {ex.Message}", null, offerDownload: false);
+        }
+        finally
+        {
+            _run?.Dispose();
+            _run = null;
+        }
+    }
+
+    private void ShowBuildProblem(BotProject project, string message, string? log, bool offerDownload)
+    {
+        var s = UiTheme.Stack();
+        s.Controls.Add(UiTheme.Heading("Your bot wasn't rebuilt"));
+        s.Controls.Add(UiTheme.Paragraph(message, 620, UiTheme.Text));
+        s.Controls.Add(UiTheme.Paragraph("Your fix is saved either way. You can also rebuild in Visual Studio: Build, then Rebuild Solution.", 620));
+
+        if (offerDownload)
+        {
+            var link = UiTheme.Link("Open the .NET download page");
+            link.Click += (_, _) => OpenInBrowser(BotBuilder.SdkDownloadUrl);
+            s.Controls.Add(link);
+        }
+
+        if (!string.IsNullOrWhiteSpace(log))
+        {
+            var details = new TextBox
+            {
+                Multiline = true,
+                ReadOnly = true,
+                ScrollBars = ScrollBars.Vertical,
+                Width = 620,
+                Height = 160,
+                Text = log,
+                Visible = false,
+                Font = new Font(FontFamily.GenericMonospace, 8.5f),
+            };
+            var show = UiTheme.Link("Show details");
+            show.Click += (_, _) => { details.Visible = !details.Visible; show.Text = details.Visible ? "Hide details" : "Show details"; };
+            s.Controls.Add(show);
+            s.Controls.Add(details);
+        }
+
+        SetPage(s, "Try again", () => _ = RebuildAsync(project), "Close", Close);
+    }
+
+    private static void OpenInBrowser(string url)
+    {
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); }
+        catch { /* nothing more to do; the address is on screen */ }
     }
 
     private void ShowNothingToFix(SwitchReport report)

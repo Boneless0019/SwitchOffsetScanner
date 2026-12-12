@@ -242,9 +242,49 @@ public sealed class SetupWizardForm : Form
         var info = UiTheme.Paragraph("", 620, UiTheme.Text);
         var games = UiTheme.Paragraph("", 620);
         var browse = UiTheme.Secondary("Pick a different folder", 200);
+        var build = UiTheme.Paragraph("", 620);
+        var download = UiTheme.Link("Open the .NET download page");
+        download.Visible = false;
+        download.Click += (_, _) =>
+        {
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(BotBuilder.SdkDownloadUrl) { UseShellExecute = true }); }
+            catch { /* the address is on screen */ }
+        };
         s.Controls.Add(info);
         s.Controls.Add(games);
         s.Controls.Add(browse);
+        s.Controls.Add(build);
+        s.Controls.Add(download);
+        var sdkCheck = 0;
+
+        // Fix my bot can rebuild and restart the bot, which needs the .NET SDK.
+        // Missing it doesn't stop setup: it only means rebuilding by hand.
+        async void CheckBuild(string folder)
+        {
+            try
+            {
+                var mine = ++sdkCheck;
+                build.ForeColor = UiTheme.Muted;
+                build.Text = "Checking this PC can rebuild your bot…";
+                download.Visible = false;
+                var project = await Task.Run(() => BotBuilder.FindProject(folder));
+                if (project is null)
+                {
+                    if (mine == sdkCheck) build.Text = "";
+                    return;
+                }
+                var sdk = await BotBuilder.CheckSdkAsync(project, CancellationToken.None);
+                if (mine != sdkCheck || IsDisposed) return;
+                build.Text = sdk.Message;
+                build.ForeColor = sdk.Ready ? UiTheme.Muted : UiTheme.Unsure;
+                download.Visible = !sdk.Ready;
+            }
+            catch
+            {
+                // Only a hint; setup goes on without it.
+                if (!IsDisposed) build.Text = "";
+            }
+        }
 
         void Describe(string? folder)
         {
@@ -272,6 +312,7 @@ public sealed class SetupWizardForm : Form
             }
             BotFolder = folder;
             _next.Enabled = true;
+            CheckBuild(folder);
         }
 
         browse.Click += (_, _) =>
