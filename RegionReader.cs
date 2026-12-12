@@ -23,15 +23,24 @@ public static class RegionReader
         {
             token.ThrowIfCancellationRequested();
             var take = Math.Min(ChunkSize, length - done);
-            var chunk = await client.PeekAbsoluteAsync(start + (ulong)done, take, token).ConfigureAwait(false);
-            // A short reply means we walked off mapped memory; keep what we have.
-            if (chunk.Length == 0)
+            byte[] chunk;
+            try
+            {
+                chunk = await client.PeekAbsoluteAsync(start + (ulong)done, take, token).ConfigureAwait(false);
+            }
+            catch (UnreadableMemoryException ex) when (done > 0 || ex.Partial.Length > 0)
+            {
+                // We walked off the end of mapped memory. sys-botbase hands back
+                // whatever it read before the gap, so keep that and stop here.
+                // (If nothing at all was readable, the exception goes to the caller.)
+                ex.Partial.CopyTo(buffer, done);
+                done += ex.Partial.Length;
+                progress?.Report(done);
                 break;
+            }
             chunk.CopyTo(buffer, done);
             done += chunk.Length;
             progress?.Report(done);
-            if (chunk.Length < take)
-                break;
         }
 
         return done == length ? buffer : buffer[..done];

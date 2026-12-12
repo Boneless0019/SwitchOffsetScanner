@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 
 namespace SwitchOffsetScanner;
@@ -19,6 +20,8 @@ public static class SelfTest
         failures += ParserReadsAChainAndRejectsAProgramId();
         failures += EntropyAloneCannotConfirmASweepCandidate();
         failures += RecognisedFactsStillConfirmASweepCandidate();
+        failures += UnreadableMemoryDoesNotKillTheConnection().GetAwaiter().GetResult();
+        failures += BadFramingStillAbandonsTheConnection().GetAwaiter().GetResult();
 
         Console.WriteLine(failures == 0 ? "\nAll self-tests passed." : $"\n{failures} self-test(s) FAILED.");
         return failures;
@@ -78,6 +81,140 @@ public static class SelfTest
             "an unknown state byte still does not",
             badHealth == Health.Suspect,
             $"got {badHealth}");
+        return failuresHere;
+    }
+
+    /// <summary>
+    /// A fake sys-botbase laid out like a patched game: one static slot still
+    /// points into the heap, and every other slot holds junk that points at
+    /// nothing, which is what the stale bases look like after an update.
+    /// </summary>
+    private static FakeSysBotBase PatchedConsole()
+    {
+        var fake = new FakeSysBotBase();
+
+        var main = new byte[0x10000];
+        new Random(21).NextBytes(main);
+        fake.Map(fake.MainBase, main);
+
+        var heap = new byte[0x40000];
+        new Random(22).NextBytes(heap);
+        heap[0x140] = 0x11; // overworld, at the end of the live chain
+        fake.Map(fake.HeapBase, heap);
+
+        fake.WritePointer(fake.MainBase + 0x1000, fake.HeapBase + 0x100);  // live base
+        fake.WritePointer(fake.MainBase + 0x2000, 0x9_0000_0000);          // stale base -> unmapped
+        return fake;
+    }
+
+    /// <summary>
+    /// The failed-read regression. sys-botbase answers an unreadable address with
+    /// a bare newline. The client used to wait 10 s for a full-length reply, then
+    /// declare the connection dead, so a Health Check after a patch reported
+    /// everything broken and a Base Sweep stopped at its first bad candidate.
+    /// </summary>
+    private static async Task<int> UnreadableMemoryDoesNotKillTheConnection()
+    {
+        using var fake = PatchedConsole();
+        using var client = new SysBotClient();
+        await client.ConnectAsync("127.0.0.1", fake.Port, default);
+
+        var failuresHere = 0;
+
+        // A plain unreadable peek: quick, typed, and the link survives it.
+        var clock = Stopwatch.StartNew();
+        Exception? caught = null;
+        try { await client.PeekAbsoluteAsync(0x9_0000_0000, 0x40, default); }
+        catch (Exception ex) { caught = ex; }
+        failuresHere += Check(
+            "an unreadable address is reported as unreadable",
+            caught is UnreadableMemoryException,
+            caught?.GetType().Name ?? "no exception");
+        failuresHere += Check(
+            "an unreadable address answers fast",
+            clock.ElapsedMilliseconds < 2000,
+            $"{clock.ElapsedMilliseconds} ms");
+        failuresHere += Check("the connection survives an unreadable address", client.Connected);
+
+        // Health Check: a stale chain is Broken, and the next offset is still judged.
+        var stale = new OffsetEntry("ConfigPointer", OffsetKind.PointerChain, [0x2000, 0x40], 0);
+        var live = new OffsetEntry("OverworldPointer", OffsetKind.PointerChain, [0x1000, 0x40], 0);
+        var staleResult = await HealthCheck.CheckAsync(client, stale, false, default);
+        var liveResult = await HealthCheck.CheckAsync(client, live, false, default);
+        failuresHere += Check("a stale chain is Broken", staleResult.Health == Health.Broken, staleResult.Detail);
+        failuresHere += Check(
+            "the offset after a stale chain is still judged",
+            liveResult.Health == Health.Good,
+            $"{liveResult.Health}: {liveResult.Detail}");
+
+        // Base Sweep: every junk candidate lands on unmapped memory, and the sweep
+        // still runs to the end and finds the base that moved by +0x100.
+        var moved = new OffsetEntry("OverworldPointer", OffsetKind.PointerChain, [0x0F00, 0x40], 0);
+        string sweepOutcome;
+        IReadOnlyList<SweepHit> hits = [];
+        try
+        {
+            hits = await BaseSweep.SweepAsync(client, moved, 0x200, 8, null, default);
+            sweepOutcome = $"{hits.Count} hit(s)";
+        }
+        catch (Exception ex)
+        {
+            sweepOutcome = ex.Message;
+        }
+        failuresHere += Check(
+            "a sweep through unreadable candidates finds the moved base",
+            hits.Any(h => h.CandidateBase == 0x1000 && h.Delta == 0x100),
+            sweepOutcome);
+
+        // Region read off the end of the heap keeps what it could read, both when a
+        // whole chunk is unreadable and when sys-botbase stops partway through one.
+        var wholeChunk = await RegionReader.ReadAsync(client, fake.HeapBase + 0x38000, 0x10000, null, default);
+        failuresHere += Check(
+            "a region read keeps the chunks before unmapped memory",
+            wholeChunk.Length == 0x8000,
+            $"{wholeChunk.Length:N0} bytes");
+        var partChunk = await RegionReader.ReadAsync(client, fake.HeapBase + 0x3A000, 0x8000, null, default);
+        failuresHere += Check(
+            "a region read keeps a partial chunk",
+            partChunk.Length == 344 * 32 * 2,
+            $"{partChunk.Length:N0} bytes");
+
+        // No game running: the base queries answer a bare newline too.
+        fake.GameRunning = false;
+        caught = null;
+        clock.Restart();
+        try { await client.GetTitleIdAsync(default); }
+        catch (Exception ex) { caught = ex; }
+        failuresHere += Check(
+            "no game running is reported, not waited out",
+            caught is UnreadableMemoryException && clock.ElapsedMilliseconds < 2000 && client.Connected,
+            $"{caught?.GetType().Name ?? "no exception"}, {clock.ElapsedMilliseconds} ms");
+
+        return failuresHere;
+    }
+
+    /// <summary>
+    /// The other half: reading to the newline must not loosen the framing checks.
+    /// A reply that can't be a clean answer still condemns the connection.
+    /// </summary>
+    private static async Task<int> BadFramingStillAbandonsTheConnection()
+    {
+        using var fake = PatchedConsole();
+        var failuresHere = 0;
+
+        foreach (var (raw, what) in new[] { ("ABC\n", "odd hex"), ("00\n11\n", "two replies run together"), ("00ZZ\n", "non-hex") })
+        {
+            using var client = new SysBotClient();
+            await client.ConnectAsync("127.0.0.1", fake.Port, default);
+            fake.NextRawReply = raw;
+            Exception? caught = null;
+            try { await client.PeekAbsoluteAsync(fake.HeapBase, 2, default); }
+            catch (Exception ex) { caught = ex; }
+            failuresHere += Check(
+                $"a reply with {what} abandons the connection",
+                caught is IOException and not UnreadableMemoryException && !client.Connected,
+                caught?.Message ?? "no exception");
+        }
         return failuresHere;
     }
 

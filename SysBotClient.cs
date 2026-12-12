@@ -8,7 +8,8 @@ namespace SwitchOffsetScanner;
 /// SwitchCommand/SwitchSocketAsync rather than guessed:
 ///   - commands are ASCII terminated with \r\n
 ///   - a reply is the payload as ASCII hex plus one terminator byte,
-///     so a read of N bytes comes back as (N * 2) + 1 bytes
+///     so a successful read of N bytes comes back as (N * 2) + 1 bytes;
+///     a failed read comes back shorter, often as the terminator alone
 ///   - pointer jumps are encoded in DECIMAL, space separated
 ///   - pointerAll returns 8 big-endian bytes
 /// </summary>
@@ -59,8 +60,20 @@ public sealed class SysBotClient : IDisposable
         await _stream.WriteAsync(bytes, token).ConfigureAwait(false);
     }
 
-    /// <summary>Sends a command and decodes the hex reply into <paramref name="length"/> bytes.</summary>
-    private async Task<byte[]> ReadAsync(string command, int length, CancellationToken token)
+    /// <summary>
+    /// Sends a command and returns the reply line without its terminator.
+    ///
+    /// sys-botbase does NOT always send a full-length reply. When it cannot read
+    /// the memory it was asked for, it answers with just the terminator (peek,
+    /// peekMain, peekAbsolute, pointerPeek), or with the hex it managed to read
+    /// before the failure followed by the terminator (peekInfinite, which every
+    /// large peek goes through). It also answers a bare terminator to
+    /// getMainNsoBase/getHeapBase/getTitleID when no game is running. So a reply
+    /// is read up to the terminator, never by a fixed byte count: waiting for a
+    /// fixed count turned every unreadable address into a 10 s timeout that then
+    /// condemned the whole connection.
+    /// </summary>
+    private async Task<string> ExchangeAsync(string command, int maxPayloadChars, CancellationToken token)
     {
         if (_stream is null)
             throw new InvalidOperationException("Not connected.");
@@ -68,8 +81,10 @@ public sealed class SysBotClient : IDisposable
             throw new InvalidOperationException(
                 "This connection was abandoned mid-reply and can no longer be trusted. Reconnect before reading again.");
 
-        var expected = (length * 2) + 1;
-        var buffer = new byte[expected];
+        var capacity = maxPayloadChars + 1;
+        var buffer = new byte[capacity];
+        var filled = 0;
+        var terminatorAt = -1;
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(ReadTimeoutMs);
@@ -78,13 +93,34 @@ public sealed class SysBotClient : IDisposable
         {
             await SendAsync(command, timeout.Token).ConfigureAwait(false);
 
-            var filled = 0;
-            while (filled < expected)
+            while (terminatorAt < 0)
             {
-                var read = await _stream.ReadAsync(buffer.AsMemory(filled, expected - filled), timeout.Token).ConfigureAwait(false);
+                if (filled == capacity)
+                {
+                    _faulted = true;
+                    throw new IOException(
+                        $"Reply to '{command}' was not terminated as expected - the stream is out of sync.");
+                }
+
+                var read = await _stream.ReadAsync(buffer.AsMemory(filled, capacity - filled), timeout.Token).ConfigureAwait(false);
                 if (read == 0)
                     throw new IOException("sys-botbase closed the connection mid-reply.");
+
+                var at = Array.IndexOf(buffer, Terminator, filled, read);
                 filled += read;
+                if (at < 0)
+                    continue;
+
+                // Only one command is ever in flight, so nothing may follow the
+                // terminator. Bytes after it mean replies have run together and
+                // the next read would start partway through someone else's.
+                if (at != filled - 1)
+                {
+                    _faulted = true;
+                    throw new IOException(
+                        $"Reply to '{command}' ran on past its terminator - the stream is out of sync.");
+                }
+                terminatorAt = at;
             }
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
@@ -101,21 +137,31 @@ public sealed class SysBotClient : IDisposable
             throw;
         }
 
-        if (buffer[expected - 1] != Terminator)
+        return Encoding.ASCII.GetString(buffer, 0, terminatorAt);
+    }
+
+    /// <summary>
+    /// Sends a read command and decodes its hex reply into exactly <paramref name="length"/> bytes.
+    /// Throws <see cref="UnreadableMemoryException"/> - without harming the connection -
+    /// when sys-botbase says it could not read all of it.
+    /// </summary>
+    private async Task<byte[]> ReadAsync(string command, int length, CancellationToken token)
+    {
+        var payload = await ExchangeAsync(command, length * 2, token).ConfigureAwait(false);
+
+        // Hex comes in pairs. An odd count is the signature of a shifted stream,
+        // not of an unreadable address.
+        if (payload.Length % 2 != 0)
         {
             _faulted = true;
             throw new IOException(
-                $"Reply to '{command}' was not terminated as expected - the stream is out of sync.");
+                $"Reply to '{command}' had an odd number of hex digits - the stream is out of sync.");
         }
 
-        var result = new byte[length];
+        byte[] data;
         try
         {
-            for (int i = 0; i < length; i++)
-            {
-                var hex = Encoding.ASCII.GetString(buffer, i * 2, 2);
-                result[i] = Convert.ToByte(hex, 16);
-            }
+            data = Convert.FromHexString(payload);
         }
         catch (FormatException)
         {
@@ -124,7 +170,10 @@ public sealed class SysBotClient : IDisposable
             throw new IOException(
                 $"Reply to '{command}' was not valid hex - the stream is out of sync.");
         }
-        return result;
+
+        if (data.Length < length)
+            throw new UnreadableMemoryException(command, length, data);
+        return data;
     }
 
     private static ulong ToUInt64BigEndian(byte[] data)
@@ -142,50 +191,11 @@ public sealed class SysBotClient : IDisposable
     public async Task<string> GetTitleIdAsync(CancellationToken token)
     {
         // getTitleID answers with 16 ASCII hex characters and a terminator, which
-        // is the id itself rather than hex-encoded bytes — so read it raw.
-        if (_stream is null)
-            throw new InvalidOperationException("Not connected.");
-        if (_faulted)
-            throw new InvalidOperationException(
-                "This connection was abandoned mid-reply and can no longer be trusted. Reconnect before reading again.");
-
-        var buffer = new byte[17];
-
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(ReadTimeoutMs);
-
-        try
-        {
-            await SendAsync("getTitleID", timeout.Token).ConfigureAwait(false);
-            var filled = 0;
-            while (filled < buffer.Length)
-            {
-                var read = await _stream.ReadAsync(buffer.AsMemory(filled, buffer.Length - filled), timeout.Token).ConfigureAwait(false);
-                // Every other read path throws on a mid-reply close; this one used
-                // to break and hand back a truncated id that looked genuine.
-                if (read == 0)
-                    throw new IOException("sys-botbase closed the connection mid-reply.");
-                filled += read;
-            }
-        }
-        catch (OperationCanceledException) when (!token.IsCancellationRequested)
-        {
-            _faulted = true;
-            throw new TimeoutException($"sys-botbase did not answer 'getTitleID' within {ReadTimeoutMs} ms.");
-        }
-        catch
-        {
-            _faulted = true;
-            throw;
-        }
-
-        if (buffer[^1] != Terminator)
-        {
-            _faulted = true;
-            throw new IOException("Reply to 'getTitleID' was not terminated as expected - the stream is out of sync.");
-        }
-
-        return Encoding.ASCII.GetString(buffer, 0, buffer.Length - 1).Trim();
+        // is the id itself rather than hex-encoded bytes - so take it raw.
+        var id = await ExchangeAsync("getTitleID", 16, token).ConfigureAwait(false);
+        if (id.Length == 0)
+            throw new UnreadableMemoryException("getTitleID", 8, []);
+        return id.Trim();
     }
 
     public Task<byte[]> PeekAbsoluteAsync(ulong address, int count, CancellationToken token)
@@ -214,4 +224,19 @@ public sealed class SysBotClient : IDisposable
         _stream?.Dispose();
         _tcp.Dispose();
     }
+}
+
+/// <summary>
+/// sys-botbase answered, but could not read (all of) the memory asked for: the
+/// address is unmapped, a pointer chain led nowhere, or no game is running.
+/// This is information about the address, not about the link - the reply was
+/// framed correctly, so the connection stays usable.
+/// </summary>
+public sealed class UnreadableMemoryException(string command, int requested, byte[] partial)
+    : IOException(partial.Length == 0
+        ? $"sys-botbase could not read memory for '{command}' (unmapped address, or no game running)."
+        : $"sys-botbase read only {partial.Length} of {requested} bytes for '{command}' before reaching unreadable memory.")
+{
+    /// <summary>The bytes read before the failure. Empty when nothing could be read.</summary>
+    public byte[] Partial { get; } = partial;
 }

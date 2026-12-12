@@ -66,6 +66,12 @@ public static class HealthCheck
                 sample = await client.PeekAbsoluteAsync(resolved, sampleSize, token).ConfigureAwait(false);
             }
         }
+        catch (UnreadableMemoryException)
+        {
+            // sys-botbase answered and the connection is fine: the address just
+            // isn't mapped. That's the usual look of a stale offset after a patch.
+            return new HealthResult(entry, Health.Broken, 0, "lands on unreadable memory", []);
+        }
         catch (Exception ex)
         {
             return new HealthResult(entry, Health.Broken, 0, ex.Message, []);
