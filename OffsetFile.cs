@@ -50,8 +50,12 @@ public sealed record OffsetEntry(
 public static class OffsetFile
 {
     // public IReadOnlyList<long> PortalBoxStatusPointer { get; } = [0x475A0D0, 0x188, 0x350];
+    // public override IReadOnlyList<long> SceneIDPointer { get; } = [0x4C59B50, 0xB8, 0x18];   (BDSP)
+    // BDSP's files override an abstract base class, so a modifier can sit between
+    // "public" and the type. The abstract declarations in that base class have no
+    // initializer and are correctly skipped.
     private static readonly Regex ChainPattern = new(
-        @"public\s+IReadOnlyList<long>\s+(?<name>\w+)\s*\{\s*get;\s*\}\s*=\s*[\[\{](?<body>[^\]\}]+)[\]\}]\s*;",
+        @"public\s+(?:(?:override|virtual|new|sealed)\s+)*IReadOnlyList<long>\s+(?<name>\w+)\s*\{\s*get;\s*\}\s*=\s*[\[\{](?<body>[^\]\}]+)[\]\}]\s*;",
         RegexOptions.Compiled);
 
     // public const uint BoxStartOffset = 0x45075880;

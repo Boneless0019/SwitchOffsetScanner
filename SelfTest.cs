@@ -23,6 +23,7 @@ public static class SelfTest
         failures += UnreadableMemoryDoesNotKillTheConnection().GetAwaiter().GetResult();
         failures += BadFramingStillAbandonsTheConnection().GetAwaiter().GetResult();
         failures += FlatOffsetsKnowTheirBase();
+        failures += ParserReadsBdspOverrides();
         failures += FlatOffsetsAreReadFromTheirBase().GetAwaiter().GetResult();
 
         Console.WriteLine(failures == 0 ? "\nAll self-tests passed." : $"\n{failures} self-test(s) FAILED.");
@@ -218,6 +219,35 @@ public static class SelfTest
                 caught?.Message ?? "no exception");
         }
         return failuresHere;
+    }
+
+    /// <summary>
+    /// BDSP declares its chains as overrides of an abstract base class. The parser
+    /// used to require "public" directly before the type, so BDSP files loaded with
+    /// 0 offsets and Health Check stayed disabled.
+    /// </summary>
+    private static int ParserReadsBdspOverrides()
+    {
+        const string bdsp = """
+            public class PokeDataOffsetsBS_BD : BasePokeDataOffsetsBS
+            {
+                public override IReadOnlyList<long> BoxStartPokemonPointer         { get; } = [0x4C64DC0, 0xB8, 0x10, 0xA0, 0x20, 0x20, 0x20];
+                public override IReadOnlyList<long> SceneIDPointer                 { get; } = [0x4C59B50, 0xB8, 0x18];
+                public override IReadOnlyList<long> UnionWorkIsGamingPointer       { get; } = [0x4C59C98, 0xB8, 0x3C]; // 1 when loaded into Union Room, 0 otherwise
+            }
+            """;
+        const string baseClass = """
+            public abstract class BasePokeDataOffsetsBS
+            {
+                public abstract IReadOnlyList<long> SceneIDPointer { get; }
+            }
+            """;
+
+        var entries = OffsetFile.Parse(bdsp);
+        var scene = entries.FirstOrDefault(e => e.Name == "SceneIDPointer");
+        return Check("parses BDSP override chains", entries.Count == 3, $"{entries.Count} offset(s)")
+             + Check("reads a BDSP chain's hops", scene is { Jumps.Count: 3 } && scene.StaticBase == 0x4C59B50)
+             + Check("skips abstract declarations with no value", OffsetFile.Parse(baseClass).Count == 0);
     }
 
     /// <summary>
